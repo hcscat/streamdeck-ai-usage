@@ -1,0 +1,50 @@
+{
+  "manifestVersion": 2,
+  "id": "ai-status-bridge",
+  "name": "AI Status Deck Bridge",
+  "version": "0.0.1",
+  "description": "Writes local Orca agent status for each project to a local JSON file that the AI Status Deck Stream Deck plugin reads. Read-only access to Orca, no network.",
+  "license": "UNLICENSED",
+  "engines": {
+    "orca": ">=1.4.286"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.mjs",
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "agent:read"
+    }
+  ],
+  "contributes": {
+    "events": [
+      {
+        "on": "agent.status.changed"
+      },
+      {
+        "on": "workspace.created"
+      },
+      {
+        "on": "workspace.removed"
+      }
+    ],
+    "commands": [
+      {
+        "id": "ai-status-bridge.refresh",
+        "title": "AI Status Deck: Refresh"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "ai-status-bridge",
+        "text": "◧ Deck –",
+        "tone": "neutral",
+        "tooltip": "AI Status Deck bridge: 시작 중",
+        "command": "ai-status-bridge.refresh"
+      }
+    ]
+  }
+}

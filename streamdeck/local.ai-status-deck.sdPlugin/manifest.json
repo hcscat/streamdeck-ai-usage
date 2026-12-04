@@ -1,0 +1,47 @@
+{
+  "$schema": "https://schemas.elgato.com/streamdeck/plugins/manifest.json",
+  "UUID": "local.ai-status-deck",
+  "Name": "AI Status Deck",
+  "Version": "0.0.1.0",
+  "Author": "hcscat",
+  "Description": "Orca project status and AI usage (Claude Code, Codex, Gemini) on Stream Deck keys. Local only, no network.",
+  "Icon": "imgs/plugin",
+  "Category": "AI Status Deck",
+  "CategoryIcon": "imgs/category",
+  "CodePath": "bin/plugin.js",
+  "SDKVersion": 2,
+  "Software": { "MinimumVersion": "7.6" },
+  "OS": [{ "Platform": "windows", "MinimumVersion": "10" }],
+  "Nodejs": { "Version": "24" },
+  "Actions": [
+    {
+      "UUID": "local.ai-status-deck.project",
+      "Name": "프로젝트 상태",
+      "Tooltip": "Orca 프로젝트 하나의 에이전트 상태",
+      "Icon": "imgs/actions/project",
+      "Controllers": ["Keypad"],
+      "UserTitleEnabled": false,
+      "PropertyInspectorPath": "ui/project.html",
+      "States": [{ "Image": "imgs/keys/project" }]
+    },
+    {
+      "UUID": "local.ai-status-deck.usage",
+      "Name": "AI 사용량",
+      "Tooltip": "Claude Code / Codex / Gemini 5h·7d 잔여량",
+      "Icon": "imgs/actions/usage",
+      "Controllers": ["Keypad"],
+      "UserTitleEnabled": false,
+      "PropertyInspectorPath": "ui/usage.html",
+      "States": [{ "Image": "imgs/keys/usage" }]
+    },
+    {
+      "UUID": "local.ai-status-deck.render-test",
+      "Name": "[테스트] 렌더 비교 (Phase 0)",
+      "Tooltip": "Phase 0 검증 전용: 누를 때마다 SVG/PNG 한글 샘플을 번갈아 표시. 실사용 키에 두지 마세요.",
+      "Icon": "imgs/actions/render-test",
+      "Controllers": ["Keypad"],
+      "UserTitleEnabled": false,
+      "States": [{ "Image": "imgs/keys/render-test" }]
+    }
+  ]
+}

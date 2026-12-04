@@ -1,0 +1,9 @@
+node_modules/
+.tmp/
+*.log
+.orca/
+streamdeck/**/bin/
+AGENTS.md*
+AGENTS.*.md*
+CLAUDE.md*
+CLAUDE.*.md*

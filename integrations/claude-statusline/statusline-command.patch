@@ -1,0 +1,75 @@
+diff --git a/statusline-command.js b/statusline-command.js
+index 068d56a..547cad7 100644
+--- a/statusline-command.js
++++ b/statusline-command.js
+@@ -159,6 +159,63 @@ function runThinkLine(raw) {
+   });
+ }
+ 
++// AI Status Deck: fail-open local usage mirror. Runs after the screen line and both forwards finished;
++// Reads and verifies the installed mirror before executing it.
++const DECK_MIRROR_SHA256 = '04843b4601d8fe854bdaba3b6e2f2321950121a66dda4517437c1d49bc7d779e';
++const DECK_MIRROR_BUDGET_MS = 150;
++function isPinnedVolumePath(value) {
++  if (process.platform !== 'win32' || typeof value !== 'string' || value.length > 1024) return false
++  const prefix = /^\\\\\?\\Volume\{[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\}\\/i.exec(value)
++  const unsafe = /[\/:\x00-\x1f*?"<>|]|[ .]$|^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)/i
++  return Boolean(prefix && value.slice(prefix[0].length).split('\\').every((part) => part && !unsafe.test(part)))
++}
++async function readDeckMirrorSource(fsp, path, root) {
++  const volume = path.parse(root).root;
++  let dir = volume;
++  for (const part of root.slice(volume.length).split(path.sep)) {
++    dir = path.join(dir, part);
++    const stat = await fsp.lstat(dir);
++    if (!stat.isDirectory() || stat.isSymbolicLink()) return;
++  }
++  const file = path.join(root, 'ai-status-deck-usage-mirror.mjs');
++  const before = await fsp.lstat(file, { bigint: true });
++  if (!before.isFile() || before.isSymbolicLink() || before.ino === 0n || before.size <= 0n || before.size > 262144n) return;
++  const handle = await fsp.open(file, 'r');
++  try {
++    const opened = await handle.stat({ bigint: true });
++    if (!opened.isFile() || opened.ino !== before.ino || opened.dev !== before.dev || opened.size !== before.size) return;
++    const buf = Buffer.alloc(Number(opened.size));
++    let offset = 0;
++    while (offset < buf.length) {
++      const { bytesRead } = await handle.read(buf, offset, buf.length - offset, offset);
++      if (!bytesRead) return;
++      offset += bytesRead;
++    }
++    if ((await handle.stat({ bigint: true })).size === opened.size) return buf;
++  } finally {
++    await handle.close();
++  }
++}
++function mirrorUsageForDeck(data) {
++  const budget = new Promise((r) => setTimeout(r, DECK_MIRROR_BUDGET_MS));
++  const work = Promise.resolve().then(async () => {
++    const rate_limits = {};
++    for (const name of ['five_hour', 'seven_day']) {
++      const w = data?.rate_limits?.[name];
++      if (Number.isFinite(w?.used_percentage) && Number.isFinite(w?.resets_at)) rate_limits[name] = { used_percentage: w.used_percentage, resets_at: w.resets_at };
++    }
++    if (!Object.keys(rate_limits).length) return;
++    const config = process.env.AI_STATUS_DECK_LOCAL_ROOTS;
++    if (!config || config.length > 8192) return;
++    const roots = JSON.parse(config);
++    if (roots?.schema !== 1 || !isPinnedVolumePath(roots.claude) || !isPinnedVolumePath(roots.deck)) return;
++    const src = await readDeckMirrorSource(fs.promises, path, roots.claude);
++    if (!src || require('node:crypto').createHash('sha256').update(src).digest('hex') !== DECK_MIRROR_SHA256) return;
++    const m = await import('data:text/javascript;base64,' + src.toString('base64'));
++    await m.mirror({ rate_limits }, { dir: roots.deck, budgetMs: DECK_MIRROR_BUDGET_MS });
++  }).catch(() => {});
++  return Promise.race([work, budget]);
++}
+ (async () => {
+   const raw = await readStdin();
+   let data = {};
+@@ -179,5 +236,6 @@ function runThinkLine(raw) {
+     catch { resolve(); }
+   });
+   await Promise.all([printed, orcaP]);
++  await mirrorUsageForDeck(data); // AI Status Deck
+   process.exit(0);
+ })().catch(() => {});

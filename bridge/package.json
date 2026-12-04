@@ -1,0 +1,8 @@
+{
+  "name": "ai-status-bridge",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Orca plugin local.ai-status-bridge. Node built-ins only.",
+  "license": "UNLICENSED",
+  "dependencies": {}
+}

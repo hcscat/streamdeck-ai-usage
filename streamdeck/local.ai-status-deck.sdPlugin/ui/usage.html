@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <!-- sdpi-components v4 is bundled locally at build time (Part B). Nothing is loaded from the network. -->
+  <script src="sdpi-components.js"></script>
+</head>
+<body>
+  <sdpi-item label="AI">
+    <sdpi-select setting="provider" default="claude">
+      <option value="claude">Claude Code</option>
+      <option value="codex">Codex</option>
+      <option value="gemini">Gemini (Antigravity)</option>
+    </sdpi-select>
+  </sdpi-item>
+  <sdpi-item label="창">
+    <sdpi-select setting="window" default="5h">
+      <option value="5h">5시간</option>
+      <option value="7d">7일</option>
+    </sdpi-select>
+  </sdpi-item>
+  <sdpi-item label="표시">
+    <sdpi-select setting="mode" default="remaining">
+      <option value="remaining">잔여량 %</option>
+      <option value="used">사용량 %</option>
+    </sdpi-select>
+  </sdpi-item>
+</body>
+</html>

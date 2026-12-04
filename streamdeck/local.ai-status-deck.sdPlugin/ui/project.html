@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <!-- sdpi-components v4 is bundled locally at build time (Part B). Nothing is loaded from the network. -->
+  <script src="sdpi-components.js"></script>
+</head>
+<body>
+  <sdpi-item label="별칭 (4~6자)">
+    <sdpi-textfield setting="alias" maxlength="6" placeholder="예: 웹앱"></sdpi-textfield>
+  </sdpi-item>
+  <sdpi-item label="프로젝트">
+    <!-- Phase 1: datasource="projects" hot-reload, filled from state.json (hostId + workspaceId). -->
+    <sdpi-textfield setting="projectKey" placeholder="local::&lt;workspaceId&gt;"></sdpi-textfield>
+  </sdpi-item>
+</body>
+</html>
