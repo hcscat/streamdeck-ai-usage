@@ -126,15 +126,16 @@ test('TC-R03 usage key text for the four states: 남음 63% / 리셋됨 / N분 �
   const stale = usageLines(w({ captured_at: NOW - 31 * MIN }), 'remaining', NOW)
   assert.equal(stale.big, '63%')
   assert.equal(stale.foot, '31분 전')
-  assert.equal(stale.dim, true)
+  assert.equal(stale.stale, true)
   assert.equal(usageLines(w({ resets_at: 0 }), 'remaining', NOW).big, '--')
 })
 
-test('TC-R04 usage key SVG carries provider + window title and dims stale values', () => {
+test('TC-R04 usage key SVG carries provider + window title; stale is not dimmed (Phase 1 feedback 1) but marked', () => {
   const usage = normalizeWindow({ used_pct: 37, resets_at: NOW + 2 * HOUR, captured_at: NOW - 40 * MIN }, '5h', NOW)
   const k = renderUsageKey({ provider: 'codex', window: '5h', mode: 'remaining', usage, now: NOW })
   assert.ok(k.svg.includes('Codex 5h'))
-  assert.ok(k.svg.includes('opacity="0.45"'))
+  assert.ok(!k.svg.includes('opacity="0.45"'), 'stale keeps full contrast')
+  assert.ok(k.svg.includes('stroke-dasharray'), 'stale marker')
   const g = renderUsageKey({ provider: 'gemini', window: '7d', mode: 'used', usage: normalizeWindow(null, '7d', NOW), now: NOW })
   assert.ok(g.svg.includes('Gemini 7d'))
   assert.ok(g.svg.includes('--'))

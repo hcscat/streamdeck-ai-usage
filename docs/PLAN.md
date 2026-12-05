@@ -50,7 +50,7 @@ Stream Deck Neo 키 7개로 다음 두 가지를 보여 줍니다.
     Claude  %LOCALAPPDATA%\AIStatusDeck\claude-usage.json  (statusLine 미러가 기록)
     Codex   <CODEX_HOME 또는 %USERPROFILE%\.codex>\sessions\YYYY\MM\DD\rollout-*.jsonl (tail만)
     Gemini  %USERPROFILE%\.gemini\antigravity-cli\quota-mirror\quota-snapshot.json (local.agy-usage 미러)
-  액션: project (×4), usage (×3), [테스트] render-test (Phase 0 실기기 검증용)
+  액션: project (×4), usage (×3). Phase 0의 [테스트] render-test는 SVG 유지 확정 뒤 Phase 1에서 제거
   렌더: core/render.mjs가 144 px SVG를 만들고, 렌더 해시가 같으면 setImage를 생략
     setImage가 성공한 뒤에만 해시 기록, 키별 직렬 전송, willDisappear에서 캐시 정리와 키 세대 증가
     (늦게 끝난 이전 세대 전송은 해시를 남기지 않음). 설정 이벤트는 살아 있는 키에만 반영

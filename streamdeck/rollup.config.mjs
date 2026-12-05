@@ -15,7 +15,8 @@ export default {
   external: [/^node:/],
   plugins: [
     vendorGate(),
-    typescript({ tsconfig: './tsconfig.json' }),
+    // Keep allowJs emit within the Rollup output directory on every Windows temp layout.
+    typescript({ tsconfig: './tsconfig.json', compilerOptions: { outDir: `${sdPlugin}/bin` } }),
     nodeResolve({ browser: false, exportConditions: ['node'], preferBuiltins: true }),
     // ws ships CommonJS behind an ESM wrapper; its optional native add-ons are required inside
     // try/catch and stay optional (ignoreTryCatch default).

@@ -49,7 +49,7 @@ $rootResult = ($rootLines[-1] -replace '^RESULT ', '') | ConvertFrom-Json
 $env:AI_STATUS_DECK_LOCAL_ROOTS = $rootResult.configuration | ConvertTo-Json -Compress
 ```
 
-Stream Deck·Orca·Claude를 이 설정을 상속하는 환경에서 시작합니다. 일반 실행에도 적용하려면 이전 값을 보관한 뒤 사용자 환경 저장을 별도로 승인받고 앱을 다시 시작합니다. 제거할 때는 보관한 값을 복원합니다. 런타임은 고정 볼륨 GUID 경로만 사용하므로, 드라이브 문자 환경변수만으로는 파일이나 감시를 열지 않습니다.
+Stream Deck·Orca·Claude를 이 설정을 상속하는 환경에서 시작합니다. 일반 실행에도 적용하려면 이전 값을 보관한 뒤 사용자 환경 저장을 별도로 승인받고 앱을 다시 시작합니다(Phase 1: `tools\deck-env.ps1`, [PHASE1_SETUP.md](PHASE1_SETUP.md) 1단계). 제거할 때는 보관한 값을 복원합니다. 런타임은 고정 볼륨 GUID 경로만 사용하므로, 드라이브 문자 환경변수만으로는 파일이나 감시를 열지 않습니다.
 
 ## B-1. Claude 사용량 미러 적용 (TC-P01, P02)
 
@@ -149,7 +149,7 @@ npm ls -g @elgato/cli --depth=0 2>&1 | Out-File $pre -Append
 ### 설치와 빌드
 ```powershell
 npm install -g @elgato/cli@1.10.5           # 전역 (승인 필요)
-streamdeck --version                         # 1.10.5
+streamdeck -v                                # 1.10.5 (CLI 1.10.5는 --version 플래그가 없습니다)
 cd $repo\streamdeck
 npm install                                  # 첫 설치: package-lock.json 생성 → 검토 후 커밋. 이후에는 npm ci
 npm run typecheck                            # tsc --noEmit: SDK 3.x API(@action, isKey, setImage, onSystemDidWakeUp) 확인
@@ -202,6 +202,7 @@ streamdeck validate local.ai-status-deck.sdPlugin
 3. [ ] 항목마다 다음을 기록합니다: 한글 글리프가 □로 나오지 않는지, 잘림·겹침이 없는지, 1 m 거리 가독성, 색 대비
 4. 판정: SVG가 모든 항목을 통과하면 **SVG를 유지**합니다. 하나라도 실패하면 PNG 경로(GDI+ 렌더)로 바꿉니다. 샘플은 `streamdeck/samples/`에 있고 PNG는 `tools/gen-png-samples.ps1`로 다시 만들 수 있습니다.
 5. [ ] 확인이 끝나면 테스트 액션을 키에서 지웁니다(실사용 키에 두지 않음).
+6. 결과: Neo 실기기에서 한글 SVG 깨짐이 없어 **SVG 유지**로 확정했습니다. Phase 1에서 테스트 액션(매니페스트·코드·이미지)은 제거했습니다.
 
 ## B-5. Stream Deck 되돌리기
 

@@ -15,11 +15,26 @@ export const COLORS = Object.freeze({
   offline: '#212529',
   text: '#FFFFFF',
   subtext: '#CED4DA',
-  barOk: '#2F9E44',
-  barWarn: '#E8590C',
-  barLow: '#C92A2A',
-  track: '#495057'
 })
+
+/**
+ * Usage key backgrounds by REMAINING % (also in "사용 %" mode), readable from a distance (Phase 1 feedback 2).
+ * fg is used for every text, the gauge fill and (translucent) its track; each pair is >= 4.5:1 (TC-R10).
+ */
+export const USAGE_BANDS = Object.freeze({
+  high: Object.freeze({ bg: '#1B7A43', fg: '#FFFFFF' }), // >= 70 % left
+  mid: Object.freeze({ bg: '#EAB308', fg: '#111827' }), // 30..69 % left: dark text, never white on yellow
+  low: Object.freeze({ bg: '#C92A2A', fg: '#FFFFFF' }), // <= 29 % left
+  neutral: Object.freeze({ bg: '#1F2328', fg: '#FFFFFF' }) // 리셋됨 / 값 없음: not to be confused with a level
+})
+
+/** 'high' (>= 70), 'mid' (30..69), 'low' (<= 29) or 'neutral' when there is no number. */
+export function usageBand(remainingPct) {
+  if (typeof remainingPct !== 'number' || !Number.isFinite(remainingPct)) return 'neutral'
+  if (remainingPct >= 70) return 'high'
+  if (remainingPct >= 30) return 'mid'
+  return 'low'
+}
 
 const STATE_TEXT = Object.freeze({
   attention: '확인필요',
@@ -94,32 +109,35 @@ export function renderProjectKey({ label, deck_state, counts = { working: 0, att
   return frame(fill, inner, border)
 }
 
-/** The three text lines of a usage key for one normalized window. */
+/** The three text lines of a usage key for one normalized window, its colour band and stale flag. */
 export function usageLines(usage, mode, now) {
   const showUsed = mode === 'used'
-  if (!usage || usage.state === 'none') return { big: '--', sub: '', foot: '값 없음', dim: false, pct: null }
-  if (usage.state === 'reset') return { big: '리셋됨', sub: '', foot: '갱신 대기', dim: false, pct: null }
+  if (!usage || usage.state === 'none') return { big: '--', sub: '', foot: '값 없음', stale: false, pct: null, band: 'neutral' }
+  if (usage.state === 'reset') return { big: '리셋됨', sub: '', foot: '갱신 대기', stale: false, pct: null, band: 'neutral' }
   const pct = showUsed ? usage.used_pct : usage.remaining_pct
   const big = `${pct}%`
   const sub = showUsed ? '사용' : '남음'
-  if (usage.state === 'stale') return { big, sub, foot: formatAge(now - usage.captured_at) || '오래됨', dim: true, pct: usage.remaining_pct }
-  return { big, sub, foot: formatDuration(usage.resets_at - now), dim: false, pct: usage.remaining_pct }
+  const band = usageBand(usage.remaining_pct)
+  if (usage.state === 'stale') return { big, sub, foot: formatAge(now - usage.captured_at) || '오래됨', stale: true, pct: usage.remaining_pct, band }
+  return { big, sub, foot: formatDuration(usage.resets_at - now), stale: false, pct: usage.remaining_pct, band }
 }
 
 /**
- * @param {{provider: 'claude'|'codex'|'gemini', window: '5h'|'7d', mode: 'remaining'|'used', usage: object, now: number}} p
+ * Stale values keep their colours and full contrast (Phase 1 feedback 1); only a dashed inner border and
+ * the age footer ("31분 전") tell them apart, so toggling 5h <-> 7d never makes a key suddenly dark.
+ * @param {{provider: 'claude'|'codex'|'gemini', window: '5h'|'7d', mode: 'remaining'|'used', usage: object | null, now: number}} p
  */
 export function renderUsageKey({ provider, window, mode, usage, now }) {
   const l = usageLines(usage, mode, now)
+  const { bg, fg } = USAGE_BANDS[l.band]
   const title = `${PROVIDER[provider] ?? provider} ${window}`
-  const value = `${text(72, 80, l.big.length > 4 ? 30 : 40, COLORS.text, l.big)}${l.sub ? text(72, 104, 16, COLORS.subtext, l.sub) : ''}`
+  const value = `${text(72, 78, l.big.length > 4 ? 30 : 40, fg, l.big)}${l.sub ? text(72, 99, 16, fg, l.sub) : ''}`
   let bar = ''
   if (l.pct !== null) {
-    const color = l.pct >= 25 ? COLORS.barOk : l.pct >= 10 ? COLORS.barWarn : COLORS.barLow
     const w = Math.round((116 * l.pct) / 100)
-    bar = `<rect x="14" y="110" width="116" height="6" rx="3" fill="${COLORS.track}"/><rect x="14" y="110" width="${w}" height="6" rx="3" fill="${color}"/>`
+    bar = `<rect x="14" y="106" width="116" height="10" rx="5" fill="${fg}" fill-opacity="0.3"/><rect x="14" y="106" width="${w}" height="10" rx="5" fill="${fg}"/>`
   }
-  const body = `${text(72, 30, 20, COLORS.subtext, title)}${value}${bar}${text(72, 136, 16, COLORS.subtext, l.foot)}`
-  const inner = l.dim ? `<g opacity="0.45">${body}</g>` : body
-  return frame('#111418', inner)
+  const marker = l.stale ? `<rect x="5" y="5" width="134" height="134" rx="12" fill="none" stroke="${fg}" stroke-width="3" stroke-dasharray="9 6"/>` : ''
+  const inner = `${marker}${text(72, 30, 20, fg, title)}${value}${bar}${text(72, 136, 16, fg, l.foot)}`
+  return frame(bg, inner)
 }

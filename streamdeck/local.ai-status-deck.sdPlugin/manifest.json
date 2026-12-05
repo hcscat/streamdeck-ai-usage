@@ -33,15 +33,6 @@
       "UserTitleEnabled": false,
       "PropertyInspectorPath": "ui/usage.html",
       "States": [{ "Image": "imgs/keys/usage" }]
-    },
-    {
-      "UUID": "local.ai-status-deck.render-test",
-      "Name": "[테스트] 렌더 비교 (Phase 0)",
-      "Tooltip": "Phase 0 검증 전용: 누를 때마다 SVG/PNG 한글 샘플을 번갈아 표시. 실사용 키에 두지 마세요.",
-      "Icon": "imgs/actions/render-test",
-      "Controllers": ["Keypad"],
-      "UserTitleEnabled": false,
-      "States": [{ "Image": "imgs/keys/render-test" }]
     }
   ]
 }

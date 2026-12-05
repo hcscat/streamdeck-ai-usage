@@ -106,7 +106,7 @@ test('TC-X03 bridge manifest asks only for workspace:read + agent:read (no write
   for (const k of ['devDependencies', 'peerDependencies', 'optionalDependencies', 'scripts']) assert.equal(pkg[k], undefined)
 })
 
-test('TC-X04 Stream Deck manifest and PI: SDK 2 / Node 24, no Debug key, icon sets present, PI files local and present', () => {
+test('TC-X04 Stream Deck manifest and PI: SDK 2 / Node 24, no Debug key, icon sets present, PI files local and present, two actions only', () => {
   const dir = rel('streamdeck', 'local.ai-status-deck.sdPlugin')
   const m = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'))
   assert.equal(m.SDKVersion, 2)
@@ -141,9 +141,11 @@ test('TC-X04 Stream Deck manifest and PI: SDK 2 / Node 24, no Debug key, icon se
       assert.ok(!/https?:\/\/|url\(\s*['"]?\/\/|@import/i.test(html.replace(/<!--[\s\S]*?-->/g, '')), `${a.PropertyInspectorPath} has a remote reference`)
     }
   }
-  const test = m.Actions.find((a) => a.UUID.endsWith('.render-test'))
-  assert.match(test.Name, /테스트/)
-  assert.match(test.Name, /^\[/, 'test action is visibly marked in the action list')
+  // Phase 1: only the two real actions ship; the Phase 0 render test (action, code, images) is gone.
+  assert.deepEqual(m.Actions.map((a) => a.UUID), [`${m.UUID}.project`, `${m.UUID}.usage`])
+  assert.deepEqual(m.Actions.map((a) => a.Name), ['프로젝트 상태', 'AI 사용량'])
+  assert.ok(!fs.existsSync(path.join(dir, 'imgs', 'samples')), 'Phase 0 samples are not shipped')
+  for (const f of ['actions/render-test.png', 'keys/render-test.png']) assert.ok(!fs.existsSync(path.join(dir, 'imgs', f)), f)
   assert.match(m.CategoryIcon, /category/)
 })
 

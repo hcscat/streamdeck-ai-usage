@@ -1,5 +1,4 @@
-// Stream Deck plugin (SDK @elgato/streamdeck 3.x, manifest SDKVersion 2, Node 24).
-// Phase 0 scaffold: NOT built or installed yet (needs `npm install`, Part B approval).
+// Stream Deck plugin (SDK @elgato/streamdeck 3.x, manifest SDKVersion 2, Node 24). Phase 1: read-only 7-key MVP.
 // Reads only local files: state.json from the Orca bridge, the Claude/agy mirrors and Codex rollouts,
 // each below its own trusted root (core/atomic-file.mjs). All timing and delivery logic lives in
 // SDK-free core modules that are unit-tested in Node (TC-K01..K06, TC-U09, TC-F06/F07):
@@ -7,30 +6,41 @@
 //                            for the current key generation (forget() on willDisappear)
 //   - core/deck-scheduler.mjs 500 ms tick only while a visible key blinks, usage only for visible keys
 //   - core/usage-sources.mjs + usage-cache.mjs  per-provider isolation, last-good value per window
+//   - core/project-settings.mjs  PI project dropdown items, settings sanitizing, in-memory name view
+//   - core/project-inspector.mjs PI delivery: active-inspector + generation check, cache only after success
+// Project settings have ONE writer, the Property Inspector (projectKey, alias, projectName via label-setting);
+// the project action only reads them and keeps an in-memory view.
 import streamDeck, {
   action,
   SingletonAction,
   type DidReceiveSettingsEvent,
   type KeyDownEvent,
   type KeyUpEvent,
+  type PropertyInspectorDidAppearEvent,
+  type PropertyInspectorDidDisappearEvent,
+  type SendToPluginEvent,
   type WillAppearEvent,
   type WillDisappearEvent
 } from '@elgato/streamdeck'
 import path from 'node:path'
 import { watchJson } from '../../core/atomic-file.mjs'
-import { deckLocation, interpretDeckState, STATE_FILE, STATE_SCHEMA, STATE_MAX_BYTES } from '../../core/state.mjs'
+import { deckLocation, interpretDeckState, readDeckState, STATE_FILE, STATE_SCHEMA, STATE_MAX_BYTES } from '../../core/state.mjs'
 import { readAllUsage } from '../../core/usage-sources.mjs'
 import { createUsageCache } from '../../core/usage-cache.mjs'
 import { renderProjectKey, renderUsageKey } from '../../core/render.mjs'
 import { createKeyPainter, createSerialRunner } from '../../core/key-painter.mjs'
+import { projectOptions, projectView, projectLabel, sanitizeProjectSettings, PROJECT_SOURCE_EVENT } from '../../core/project-settings.mjs'
+import { createInspectorChannel } from '../../core/project-inspector.mjs'
 import { nextProjectTickMs, usageProvidersNeeded, nextUsageTickMs } from '../../core/deck-scheduler.mjs'
 
 type Provider = 'claude' | 'codex' | 'gemini'
-type ProjectSettings = { projectKey?: string; alias?: string }
+type ProjectSettings = { projectKey?: string; alias?: string; projectName?: string }
 type UsageSettings = { provider?: Provider; window?: '5h' | '7d'; mode?: 'remaining' | 'used' }
 type KeyHandle = { id: string; isKey(): boolean; setImage(image?: string): Promise<void> }
 type Project = { key: string; name: string; deck_state: string; counts: { working: number; attention: number; done: number } }
 type ReadResult = { ok: boolean; value?: unknown; code?: string }
+/** The SDK's JsonValue (not re-exported by @elgato/streamdeck 3.x), taken from the PI message API. */
+type JsonValue = Parameters<typeof streamDeck.ui.sendToPropertyInspector>[0]
 
 const LONG_PRESS_MS = 500
 const PROVIDERS: readonly Provider[] = ['claude', 'codex', 'gemini']
@@ -95,26 +105,47 @@ const paintProjects = createSerialRunner(
     const visible: { deck_state: string; attentionSince: number | null }[] = []
     for (const [id, s] of projectKeys) {
       const p = findProject(s.projectKey)
+      const view = projectView(s, p) // memory only: the last seen name stays as the label if the project goes away
+      if (view !== s) projectKeys.set(id, view)
       const state = p ? p.deck_state : s.projectKey ? 'unknown' : 'idle'
       if (p && state === 'attention') {
         if (!attentionSeen.has(p.key)) attentionSeen.set(p.key, now)
       } else if (p) attentionSeen.delete(p.key)
       const since = p ? (attentionSeen.get(p.key) ?? null) : null
       visible.push({ deck_state: state, attentionSince: since })
-      const img = renderProjectKey({ label: s.alias || p?.name || '미지정', deck_state: state, counts: p?.counts, attentionSince: since, now, connected: deck.connected })
+      const img = renderProjectKey({ label: projectLabel(view, p), deck_state: state, counts: p?.counts, attentionSince: since, now, connected: deck.connected })
       await painter.paint(id, img)
     }
     const delay = nextProjectTickMs({ visible, deck: { connected: deck.connected, heartbeatAt: deck.heartbeatAt }, now: Date.now() })
     if (delay !== null) projectTimer = setTimeout(() => void paintProjects(), delay)
+    await pushProjectOptions()
   },
   (e: Error) => log.error(`project repaint failed: ${codeOf(e)}`)
 )
+
+// ---------- project Property Inspector: dropdown datasource (sdpi-components v4) ----------
+// The PI asks with sendToPlugin {event: "getProjects"}; the answer and every later change while the
+// inspector stays open go back as sendToPropertyInspector {event, items}. Items carry project names and
+// opaque keys only (core/project-settings.mjs); the PI binds them as text.
+const inspector = createInspectorChannel({
+  send: (payload) => streamDeck.ui.sendToPropertyInspector(payload),
+  activeId: () => streamDeck.ui.action?.id ?? null,
+  onError: (e: unknown) => log.warn(`sendToPropertyInspector failed: ${codeOf(e)}`)
+})
+
+/** The deck state for the list: the live watcher's view, or one bounded read when no key is watching. */
+function deckForInspector() {
+  if (watcher || !deckLoc.dir) return interpretDeckState(lastRead, Date.now())
+  return readDeckState(path.join(deckLoc.dir, STATE_FILE), Date.now(), { root: deckLoc.root })
+}
+
+const pushProjectOptions = () => inspector.push((id: string) => projectOptions(deckForInspector(), projectKeys.get(id) ?? {}))
 
 @action({ UUID: 'local.ai-status-deck.project' })
 class ProjectAction extends SingletonAction<ProjectSettings> {
   override onWillAppear(ev: WillAppearEvent<ProjectSettings>) {
     handles.set(ev.action.id, ev.action as unknown as KeyHandle)
-    projectKeys.set(ev.action.id, ev.payload.settings ?? {})
+    projectKeys.set(ev.action.id, sanitizeProjectSettings(ev.payload.settings))
     ensureWatcher()
     void paintProjects()
   }
@@ -124,13 +155,27 @@ class ProjectAction extends SingletonAction<ProjectSettings> {
     projectKeys.delete(id)
     downAt.delete(id)
     painter.forget(id)
+    inspector.disappear(id)
     stopWatcherIfUnused()
     void paintProjects()
   }
   override onDidReceiveSettings(ev: DidReceiveSettingsEvent<ProjectSettings>) {
     if (!handles.has(ev.action.id)) return // settings of a key that is not (or no longer) visible
-    projectKeys.set(ev.action.id, ev.payload.settings ?? {})
+    projectKeys.set(ev.action.id, sanitizeProjectSettings(ev.payload.settings))
     void paintProjects()
+  }
+  override async onPropertyInspectorDidAppear(ev: PropertyInspectorDidAppearEvent<ProjectSettings>) {
+    inspector.appear(ev.action.id) // the SDK has already made this the current inspector
+    await pushProjectOptions() // delivers a getProjects that arrived before this event
+  }
+  override onPropertyInspectorDidDisappear(ev: PropertyInspectorDidDisappearEvent<ProjectSettings>) {
+    inspector.disappear(ev.action.id)
+  }
+  override async onSendToPlugin(ev: SendToPluginEvent<JsonValue, ProjectSettings>) {
+    const p = ev.payload as { event?: unknown } | null
+    if (!p || typeof p !== 'object' || p.event !== PROJECT_SOURCE_EVENT) return
+    inspector.request(ev.action.id) // never moves the target: answered now if shown, else when it is shown
+    await pushProjectOptions()
   }
   override onKeyDown(ev: KeyDownEvent<ProjectSettings>) {
     downAt.set(ev.action.id, Date.now())
@@ -226,26 +271,9 @@ class UsageAction extends SingletonAction<UsageSettings> {
   }
 }
 
-// ---------- Phase 0 render test (Korean SVG vs PNG on the Neo) ----------
-const SAMPLES = ['svg:project-attention', 'png:project-attention', 'svg:usage-claude-5h', 'png:usage-claude-5h', 'svg:usage-reset', 'png:usage-reset']
-@action({ UUID: 'local.ai-status-deck.render-test' })
-class RenderTestAction extends SingletonAction {
-  private i = 0
-  override async onKeyUp(ev: KeyUpEvent) {
-    const [kind, name] = SAMPLES[this.i++ % SAMPLES.length].split(':')
-    if (!ev.action.isKey()) return
-    try {
-      await ev.action.setImage(`imgs/samples/${name}.${kind === 'png' ? 'png' : 'svg'}`)
-    } catch (e) {
-      log.warn(`render test setImage failed: ${codeOf(e)}`)
-    }
-  }
-}
-
 // ---------- wiring ----------
 streamDeck.actions.registerAction(new ProjectAction())
 streamDeck.actions.registerAction(new UsageAction())
-streamDeck.actions.registerAction(new RenderTestAction())
 
 // After sleep the device may have lost its images: resend everything once.
 streamDeck.system.onSystemDidWakeUp(() => {
@@ -253,6 +281,6 @@ streamDeck.system.onSystemDidWakeUp(() => {
   void paintProjects()
   void refreshUsage()
 })
-process.on('unhandledRejection', (e) => log.error(`unhandled rejection: ${codeOf(e)}`))
+process.on('unhandledRejection', (e: unknown) => log.error(`unhandled rejection: ${codeOf(e)}`))
 
 void streamDeck.connect()

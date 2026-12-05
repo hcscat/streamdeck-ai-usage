@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 $root = Split-Path -Parent $PSScriptRoot
 $plugin = Join-Path $root 'streamdeck\local.ai-status-deck.sdPlugin'
-$outs = @((Join-Path $root 'streamdeck\samples'), (Join-Path $plugin 'imgs\samples'))
+$outs = @((Join-Path $root 'streamdeck\samples'))  # Phase 1: samples are reference only, not shipped in the plugin
 
 function New-Key([int]$size, [string]$bg, [object[]]$lines, [string]$border, [object]$bar) {
   $bmp = New-Object System.Drawing.Bitmap $size, $size
@@ -97,9 +97,7 @@ foreach ($scale in 1, 2) {
   Save-Png (New-Glyph (28 * $scale) 'deck') (Join-Path $plugin "imgs\category$suffix.png")
   Save-Png (New-Glyph (20 * $scale) 'project') (Join-Path $plugin "imgs\actions\project$suffix.png")
   Save-Png (New-Glyph (20 * $scale) 'usage') (Join-Path $plugin "imgs\actions\usage$suffix.png")
-  Save-Png (New-Glyph (20 * $scale) 'test') (Join-Path $plugin "imgs\actions\render-test$suffix.png")
   Save-Png (New-Key (72 * $scale) '#343A40' @((L 60 30 '#FFFFFF' '프로젝트'), (L 100 26 '#CED4DA' '미지정')) $null $null) (Join-Path $plugin "imgs\keys\project$suffix.png")
   Save-Png (New-Key (72 * $scale) '#111418' @((L 80 40 '#FFFFFF' '--'), (L 130 20 '#CED4DA' '사용량')) $null $null) (Join-Path $plugin "imgs\keys\usage$suffix.png")
-  Save-Png (New-Key (72 * $scale) '#5F3DC4' @((L 70 30 '#FFFFFF' 'TEST'), (L 110 22 '#FFFFFF' '렌더')) $null $null) (Join-Path $plugin "imgs\keys\render-test$suffix.png")
 }
 Write-Output ("wrote {0} PNG samples x {1} folders, plugin/category/list icons and key images" -f $samples.Count, $outs.Count)

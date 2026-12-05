@@ -190,7 +190,14 @@ const SYNTHETIC = [
 ].join('\n')
 
 test('TC-L07 patch: anchors must each appear exactly once and in order; minimal, idempotent, exact line count', () => {
-  for (const src of [SYNTHETIC, ...(fs.existsSync(ORIGINAL) ? [fs.readFileSync(ORIGINAL, 'utf8')] : [])]) {
+  const live = fs.existsSync(ORIGINAL) ? fs.readFileSync(ORIGINAL, 'utf8') : null
+  if (live !== null && live.includes(PATCH_MARKER)) {
+    // Part B B-1 already applied the patch to the real file: re-applying must change nothing.
+    const again = patchStatusline(live)
+    assert.equal(again.changed, false)
+    assert.equal(again.patched, live)
+  }
+  for (const src of [SYNTHETIC, ...(live !== null && !live.includes(PATCH_MARKER) ? [live] : [])]) {
     const { patched, changed } = patchStatusline(src)
     assert.equal(changed, true)
     assert.ok(patched.includes(PATCH_MARKER))

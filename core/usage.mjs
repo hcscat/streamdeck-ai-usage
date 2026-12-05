@@ -4,7 +4,7 @@
 // Four display states:
 //   ok     value is current
 //   reset  resets_at <= now: the window has rolled over, waiting for fresh data ("리셋됨")
-//   stale  value older than the window's freshness limit (5h: 30 min, 7d: 6 h), shown dimmed with its age ("31분 전")
+//   stale  value older than the window's freshness limit (5h: 30 min, 7d: 6 h), shown at full contrast with a dashed border and its age ("31분 전")
 //   none   no trustworthy value ("--"): missing/non-numeric usage, missing/1970 reset,
 //          reset further away than the window allows, capture time missing or in the future
 

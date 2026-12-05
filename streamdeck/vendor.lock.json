@@ -8,7 +8,7 @@
       "source": "https://raw.githubusercontent.com/GeekyEggo/sdpi-components/06185f14529f890a35cda283be1ec1b1445c7c58/dist/sdpi-components.js",
       "git_blob_sha1": "4e2f9d2f1e21cbdc05236e333d353c8cac871ef6",
       "size": 55823,
-      "sha256": null,
+      "sha256": "f6c0dfd2ed68e18084b9952842b86e3850cf837d674704700c2a0718e0a24f6b",
       "note": "Pinned from the GitHub tree of tag v4.0.1 (metadata only). sha256 is recorded by tools/vendor-sdpi.mjs --record in Part B."
     }
   }
