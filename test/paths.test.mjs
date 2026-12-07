@@ -1,16 +1,15 @@
-// TC-F01..F11: trusted-root read/write boundary (Blocker 1): local volume only, no reparse point anywhere
+// TC-F01..F07, F09..F12: trusted-root read boundary (Blocker 1): local volume only, no reparse point anywhere
 // from the trusted root down, identity of the opened handle, failures isolated per provider.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import { isLocalAbsolutePath, checkTrustedPath, openVerified, readJsonSafe, writeJsonAtomic, watchJson, checkTrustedPathAsync, openVerifiedAsync } from '../core/atomic-file.mjs'
-import { readDeckState } from '../core/state.mjs'
+import { isLocalAbsolutePath, checkTrustedPath, openVerified, readJsonSafe, checkTrustedPathAsync, openVerifiedAsync } from '../core/atomic-file.mjs'
 import { readClaudeUsage, CLAUDE_MIRROR_FILE } from '../core/claude.mjs'
 import { readAgyUsage } from '../core/agy.mjs'
 import { readCodexUsage } from '../core/codex.mjs'
 import { readAllUsage } from '../core/usage-sources.mjs'
-import { tempDir, rmrf, spyFs, until, fixtureVolumePath, MIN, HOUR, DAY } from './helpers.mjs'
+import { tempDir, rmrf, spyFs, fixtureVolumePath, MIN, HOUR, DAY } from './helpers.mjs'
 
 const win = process.platform === 'win32'
 const UNSAFE = [
@@ -42,8 +41,7 @@ test('TC-F02 unsafe roots or targets are refused before any file-system call (no
     const spy = spyFs()
     assert.equal(checkTrustedPath(path.join('C:\\x', 'f.json'), p, spy).ok, false, `root ${JSON.stringify(p)}`)
     assert.equal(checkTrustedPath(p, 'C:\\x', spy).ok, false, `target ${JSON.stringify(p)}`)
-    assert.equal(readJsonSafe(`${p}\\state.json`, { root: p, fs: spy }).ok, false)
-    assert.equal(writeJsonAtomic(`${p}\\state.json`, { a: 1 }, { root: p, fs: spy }).ok, false)
+    assert.equal(readJsonSafe(`${p}\\claude-usage.json`, { root: p, fs: spy }).ok, false)
     assert.deepEqual(spy.calls, [], `fs touched for ${JSON.stringify(p)}`)
   }
 })
@@ -93,8 +91,6 @@ test('TC-F04 reparse points anywhere from the trusted root down (not only the pa
     assert.equal(readJsonSafe(viaJ, { root: path.join(j, 'sub') }).code, 'reparse_point')
     // default root (the file's folder) is still checked up to the volume root
     assert.equal(readJsonSafe(viaJ).code, 'reparse_point')
-    assert.equal(readDeckState(viaJ, Date.now(), { root: dir }).reason, 'reparse_point')
-    assert.equal(writeJsonAtomic(viaJ, { a: 1 }, { root: dir }).code, 'reparse_point')
     // the same file through its real path is fine
     assert.equal(readJsonSafe(file, { root: dir }).ok, true)
     // Claude mirror and agy snapshot readers use the same boundary
@@ -200,42 +196,6 @@ function recordingFs() {
   return { fs: { ...fs, realpathSync, lstatSync: rec('lstatSync', fs.lstatSync), watch, openSync: rec('openSync', fs.openSync) }, calls }
 }
 
-test('TC-F08 watchJson re-checks the trusted root before every fs.watch: junction or remote folders are never watched', async (t) => {
-  const dir = tempDir('trust-')
-  const watchers = []
-  try {
-    const real = path.join(dir, 'real')
-    fs.mkdirSync(real)
-    const j = path.join(dir, 'J')
-    try {
-      fs.symlinkSync(real, j, 'junction')
-    } catch (e) {
-      return t.skip(`cannot create junction: ${e.code}`)
-    }
-    const r = recordingFs()
-    const seen = []
-    watchers.push(watchJson(path.join(j, 'state.json'), (x) => seen.push(x.ok ? 'ok' : x.code), { root: dir, fs: r.fs, pollMs: 50, debounceMs: 10 }))
-    assert.ok(await until(() => seen.includes('reparse_point'), 2000), `saw ${seen}`)
-    await new Promise((res) => setTimeout(res, 150)) // several polls = several re-registration attempts
-    assert.deepEqual(r.calls.filter(([n]) => n === 'watch'), [], 'fs.watch never opened the junction')
-
-    const remote = { ...fs, realpathSync: Object.assign((p) => p, { native: (p) => `\\\\nas\\share${p.slice(2)}` }), watch: () => assert.fail('remote folder watched') }
-    const seen2 = []
-    watchers.push(watchJson(path.join(real, 'state.json'), (x) => seen2.push(x.ok ? 'ok' : x.code), { root: real, fs: remote, pollMs: 50, debounceMs: 10 }))
-    assert.ok(await until(() => seen2.includes('remote_volume'), 2000), `saw ${seen2}`)
-
-    // a good folder is watched, and only after its check passed
-    const r3 = recordingFs()
-    watchers.push(watchJson(path.join(real, 'state.json'), () => {}, { root: real, fs: r3.fs, pollMs: 50, debounceMs: 10 }))
-    assert.ok(await until(() => r3.calls.some(([n]) => n === 'watch'), 2000))
-    const firstWatch = r3.calls.findIndex(([n]) => n === 'watch')
-    assert.ok(r3.calls.slice(0, firstWatch).some(([n]) => n === 'realpathSync.native'), 'checked before watching')
-  } finally {
-    for (const w of watchers) w.close()
-    rmrf(dir)
-  }
-})
-
 test('TC-F09 first access order: every ancestor from the drive root is lstat-ed before realpath opens anything', () => {
   const dir = tempDir('trust-')
   try {
@@ -315,7 +275,7 @@ test('TC-F11 async boundary (used by the Codex reader) gives the same verdicts a
     rmrf(dir)
   }
 })
-test('TC-F12 defaults refuse unapproved Windows roots before reads and watcher registration', { skip: !win }, async (t) => {
+test('TC-F12 defaults refuse unapproved Windows roots before any read', { skip: !win }, async (t) => {
   const env = { AI_STATUS_DECK_DIR: 'D:\\unapproved-deck', CODEX_HOME: 'D:\\unapproved-codex', AGY_USAGE_MIRROR_DIR: 'D:\\unapproved-agy' }
   const calls = []
   const denied = () => { calls.push('fs'); throw new Error('unexpected file-system call') }
@@ -323,15 +283,5 @@ test('TC-F12 defaults refuse unapproved Windows roots before reads and watcher r
   for (const method of ['lstat', 'realpath', 'open', 'opendir', 'readFile']) t.mock.method(fs.promises, method, denied)
   const results = await readAllUsage({ env, now: Date.now() })
   assert.deepEqual(Object.values(results).map((r) => r.error), Array(3).fill('unapproved_root'))
-  const w = watchJson('D:\\unapproved-deck\\state.json', () => {}, {
-    localOnly: true,
-    fs: { lstatSync: denied, watch: denied },
-    pollMs: 10
-  })
-  try {
-    await new Promise((r) => setTimeout(r, 25))
-    assert.deepEqual(calls, [])
-  } finally {
-    w.close()
-  }
+  assert.deepEqual(calls, [])
 })

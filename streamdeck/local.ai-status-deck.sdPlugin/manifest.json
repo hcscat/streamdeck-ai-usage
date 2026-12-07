@@ -1,38 +1,43 @@
 {
   "$schema": "https://schemas.elgato.com/streamdeck/plugins/manifest.json",
   "UUID": "local.ai-status-deck",
-  "Name": "AI Status Deck",
-  "Version": "0.0.1.0",
+  "Name": "AI Usage Deck",
+  "Version": "0.2.0.0",
   "Author": "hcscat",
-  "Description": "Orca project status and AI usage (Claude Code, Codex, Gemini) on Stream Deck keys. Local only, no network.",
+  "Description": "Claude / ChatGPT / Gemini subscription usage (local files only, zero network)",
   "Icon": "imgs/plugin",
-  "Category": "AI Status Deck",
+  "Category": "AI Usage Deck",
   "CategoryIcon": "imgs/category",
   "CodePath": "bin/plugin.js",
   "SDKVersion": 2,
-  "Software": { "MinimumVersion": "7.6" },
-  "OS": [{ "Platform": "windows", "MinimumVersion": "10" }],
-  "Nodejs": { "Version": "24" },
+  "Software": {
+    "MinimumVersion": "7.6"
+  },
+  "OS": [
+    {
+      "Platform": "windows",
+      "MinimumVersion": "10"
+    }
+  ],
+  "Nodejs": {
+    "Version": "24"
+  },
   "Actions": [
     {
-      "UUID": "local.ai-status-deck.project",
-      "Name": "프로젝트 상태",
-      "Tooltip": "Orca 프로젝트 하나의 에이전트 상태",
-      "Icon": "imgs/actions/project",
-      "Controllers": ["Keypad"],
-      "UserTitleEnabled": false,
-      "PropertyInspectorPath": "ui/project.html",
-      "States": [{ "Image": "imgs/keys/project" }]
-    },
-    {
       "UUID": "local.ai-status-deck.usage",
-      "Name": "AI 사용량",
-      "Tooltip": "Claude Code / Codex / Gemini 5h·7d 잔여량",
+      "Name": "AI Usage",
+      "Tooltip": "Claude / ChatGPT / Gemini 5H or 7D usage ring. Press to re-check the local file now.",
       "Icon": "imgs/actions/usage",
-      "Controllers": ["Keypad"],
+      "Controllers": [
+        "Keypad"
+      ],
       "UserTitleEnabled": false,
       "PropertyInspectorPath": "ui/usage.html",
-      "States": [{ "Image": "imgs/keys/usage" }]
+      "States": [
+        {
+          "Image": "imgs/keys/usage"
+        }
+      ]
     }
   ]
 }

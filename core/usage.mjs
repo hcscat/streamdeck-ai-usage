@@ -3,8 +3,8 @@
 //
 // Four display states:
 //   ok     value is current
-//   reset  resets_at <= now: the window has rolled over, waiting for fresh data ("리셋됨")
-//   stale  value older than the window's freshness limit (5h: 30 min, 7d: 6 h), shown at full contrast with a dashed border and its age ("31분 전")
+//   reset  resets_at <= now: the window has rolled over; keys show it corrected (100 % left, "--", dashed ring)
+//   stale  value older than the window's freshness limit (5h: 30 min, 7d: 6 h), shown with a dashed ring
 //   none   no trustworthy value ("--"): missing/non-numeric usage, missing/1970 reset,
 //          reset further away than the window allows, capture time missing or in the future
 
@@ -35,21 +35,28 @@ export function toEpochMs(value) {
   return null
 }
 
-/** A percentage rounded and clamped to 0..100, or null when it is not a number. */
-export function clampPct(value) {
+/** A percentage clamped to 0..100 without rounding, or null when it is not a number. */
+export function exactPct(value) {
   if (value === null || value === undefined || typeof value === 'boolean') return null
   const n = typeof value === 'string' && value.trim() !== '' ? Number(value) : value
   if (typeof n !== 'number' || !Number.isFinite(n)) return null
-  return Math.min(100, Math.max(0, Math.round(n)))
+  return Math.min(100, Math.max(0, n))
 }
 
-function result(window, state, reason, used, resetsAt, capturedAt) {
+/** A percentage rounded and clamped to 0..100, or null when it is not a number. */
+export function clampPct(value) {
+  const n = exactPct(value)
+  return n === null ? null : Math.round(n)
+}
+
+function result(window, state, reason, used, resetsAt, capturedAt, exact = null) {
   const keep = state !== 'none'
   return {
     window,
     state,
     reason,
     used_pct: keep ? used : null,
+    used_exact: keep ? exact : null,
     remaining_pct: keep ? 100 - used : null,
     resets_at: keep ? resetsAt : null,
     captured_at: capturedAt ?? null
@@ -69,6 +76,8 @@ export function normalizeWindow(raw, window, now) {
 
   const used = clampPct(raw.used_pct)
   if (used === null) return result(window, 'none', 'no_value', null, null, null)
+  // Alerts need the original number to distinguish a genuine zero from a clamped reading.
+  const exact = Number(raw.used_pct)
 
   const capturedAt = typeof raw.captured_at === 'number' && Number.isFinite(raw.captured_at) ? raw.captured_at : null
   if (capturedAt === null || capturedAt < MIN_VALID_EPOCH_MS) return result(window, 'none', 'no_capture_time', null, null, null)
@@ -78,9 +87,9 @@ export function normalizeWindow(raw, window, now) {
   if (resetsAt === null || resetsAt < MIN_VALID_EPOCH_MS) return result(window, 'none', 'invalid_reset', null, null, capturedAt)
   if (resetsAt > now + spec.horizonMs) return result(window, 'none', 'reset_too_far', null, null, capturedAt)
 
-  if (resetsAt <= now) return result(window, 'reset', 'reset_passed', used, resetsAt, capturedAt)
-  if (now - capturedAt > spec.staleMs) return result(window, 'stale', 'stale', used, resetsAt, capturedAt)
-  return result(window, 'ok', 'ok', used, resetsAt, capturedAt)
+  if (resetsAt <= now) return result(window, 'reset', 'reset_passed', used, resetsAt, capturedAt, exact)
+  if (now - capturedAt > spec.staleMs) return result(window, 'stale', 'stale', used, resetsAt, capturedAt, exact)
+  return result(window, 'ok', 'ok', used, resetsAt, capturedAt, exact)
 }
 
 /** Both windows of one provider. `raws` is `{ '5h'?: raw, '7d'?: raw }`. */
@@ -91,7 +100,7 @@ export function normalizeWindows(raws, now) {
   }
 }
 
-/** Time until a reset in the short form Orca's meters use: 4d 10h, 3d, 4h 31m, 2h, 45m, <1m. */
+/** Time until a reset in short form: 4d 10h, 3d, 4h 31m, 2h, 45m, <1m. */
 export function formatDuration(ms) {
   if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return ''
   const totalMin = Math.floor(ms / MIN)

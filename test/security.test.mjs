@@ -1,12 +1,12 @@
-// TC-X01..X08: static security checks over everything that ships or runs during install
-// (no network, least privilege, local-only PI, no leaked IDs/paths, consistent constants and docs).
+// TC-X01/X02/X04/X05/X08: static security checks over everything that ships or runs during install
+// (no network, no process spawning, local-only PI and its script, no leaked paths, consistent docs).
+// The packed .streamDeckPlugin itself is checked by tools/inspect-pack.mjs (TC-UX07).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { ROOT, pngSize, assertNoPathValues, PATH_LIKE } from './helpers.mjs'
-import { buildDeckState } from '../bridge/src/deck-state.mjs'
+import { ROOT, pngSize } from './helpers.mjs'
 import { INSERTED_LINES } from '../integrations/claude-statusline/patch.mjs'
 
 const rel = (...p) => path.join(ROOT, ...p)
@@ -35,9 +35,10 @@ const psCode = (f) =>
 
 const SHIPPED = [
   ...filesUnder(rel('core'), /\.mjs$/),
-  ...filesUnder(rel('bridge', 'src'), /\.mjs$/),
   ...filesUnder(rel('integrations', 'claude-statusline'), /\.(cjs|mjs)$/),
-  ...filesUnder(rel('streamdeck', 'src'), /\.(ts|mjs)$/)
+  ...filesUnder(rel('streamdeck', 'src'), /\.(ts|mjs)$/),
+  // our own Property Inspector script (the vendored, hash-pinned sdpi-components.js is not ours)
+  ...filesUnder(rel('streamdeck', 'local.ai-status-deck.sdPlugin', 'ui'), /\.js$/).filter((f) => path.basename(f) !== 'sdpi-components.js')
 ]
 const TOOLS_JS = filesUnder(rel('tools'), /\.mjs$/)
 const TOOLS_PS = filesUnder(rel('tools'), /\.ps1$/)
@@ -57,9 +58,14 @@ const PS_BANNED = [/Invoke-WebRequest/i, /Invoke-RestMethod/i, /\biwr\b/i, /\bir
 test('TC-X01 shipped sources, patch generator and tools use no network, process spawning, dynamic code or orca-runtime.json', () => {
   assert.ok(SHIPPED.length >= 12, `found ${SHIPPED.length} shipped files`)
   assert.ok(SHIPPED.some((f) => f.endsWith('patch.mjs')), 'patch.mjs is covered')
+  assert.ok(SHIPPED.some((f) => f.endsWith(`ui${path.sep}usage.js`)), 'the PI script is covered')
+  assert.ok(SHIPPED.some((f) => f.endsWith('ai-status-deck-statusline.mjs')), 'the bundled statusLine is covered')
   assert.ok(TOOLS_JS.length >= 3 && TOOLS_PS.length >= 4, `tools covered: ${TOOLS_JS.length} js, ${TOOLS_PS.length} ps1`)
   for (const f of [...SHIPPED, ...TOOLS_JS]) {
-    const text = code(f)
+    // The inspector lists prohibited spellings as regex data. Its imports are still checked by TC-X02.
+    const text = f === rel('tools', 'inspect-pack.mjs')
+      ? code(f).replace(/^const STRICT = \[[\s\S]*?^\]/m, '')
+      : code(f)
     for (const re of BANNED) assert.ok(!re.test(text), `${path.relative(ROOT, f)} matches ${re}`)
   }
   for (const f of TOOLS_PS) {
@@ -68,7 +74,7 @@ test('TC-X01 shipped sources, patch generator and tools use no network, process 
   }
 })
 
-test('TC-X02 imports are limited to node:fs/path/os (+url/crypto for tools), relative modules and the Stream Deck SDK', () => {
+test('TC-X02 imports are limited to node:fs/path/os (+url/crypto/zlib for tools), relative modules and the Stream Deck SDK', () => {
   const check = (files, allowed) => {
     for (const f of files) {
       const text = code(f)
@@ -90,23 +96,11 @@ test('TC-X02 imports are limited to node:fs/path/os (+url/crypto for tools), rel
   // patch.mjs also emits the statusline helper's `import('data:text/javascript;base64,' + source)`:
   // the mirror module's own source, read with fs.promises (TC-L12), never a remote or other module.
   check(SHIPPED.filter((f) => f.endsWith('patch.mjs')), /^(node:)?(fs|path|os|url|crypto)$|^data:text\/javascript;base64,$/)
-  check(TOOLS_JS, /^(node:)?(fs|path|os|url|crypto)$/)
+  // zlib: tools/inspect-pack.mjs inflates the packed plugin in memory (no extraction to disk)
+  check(TOOLS_JS, /^(node:)?(fs|path|os|url|crypto|zlib)$/)
 })
 
-test('TC-X03 bridge manifest asks only for workspace:read + agent:read (no write/terminal/launch)', () => {
-  const m = JSON.parse(fs.readFileSync(rel('bridge', 'orca-plugin.json'), 'utf8'))
-  assert.deepEqual(m.capabilities.map((c) => c.kind).sort(), ['agent:read', 'workspace:read'])
-  for (const bad of ['workspace:write', 'terminal:read', 'terminal:send', 'agent:launch', 'network']) assert.ok(!m.capabilities.some((c) => c.kind === bad))
-  assert.equal(m.execution, 'trusted-worker')
-  assert.equal(m.contributes.statusBarItems.length, 1)
-  assert.equal(m.contributes.hooks, undefined)
-  assert.equal(m.contributes.panels, undefined)
-  const pkg = JSON.parse(fs.readFileSync(rel('bridge', 'package.json'), 'utf8'))
-  assert.deepEqual(pkg.dependencies, {})
-  for (const k of ['devDependencies', 'peerDependencies', 'optionalDependencies', 'scripts']) assert.equal(pkg[k], undefined)
-})
-
-test('TC-X04 Stream Deck manifest and PI: SDK 2 / Node 24, no Debug key, icon sets present, PI files local and present, two actions only', () => {
+test('TC-X04 Stream Deck manifest and PI: SDK 2 / Node 24, no Debug key, icon sets present, PI files local and present, one usage action only', () => {
   const dir = rel('streamdeck', 'local.ai-status-deck.sdPlugin')
   const m = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'))
   assert.equal(m.SDKVersion, 2)
@@ -141,9 +135,11 @@ test('TC-X04 Stream Deck manifest and PI: SDK 2 / Node 24, no Debug key, icon se
       assert.ok(!/https?:\/\/|url\(\s*['"]?\/\/|@import/i.test(html.replace(/<!--[\s\S]*?-->/g, '')), `${a.PropertyInspectorPath} has a remote reference`)
     }
   }
-  // Phase 1: only the two real actions ship; the Phase 0 render test (action, code, images) is gone.
-  assert.deepEqual(m.Actions.map((a) => a.UUID), [`${m.UUID}.project`, `${m.UUID}.usage`])
-  assert.deepEqual(m.Actions.map((a) => a.Name), ['프로젝트 상태', 'AI 사용량'])
+  // v2: usage only; the Orca project action, its PI and images are gone.
+  assert.deepEqual(m.Actions.map((a) => a.UUID), ['local.ai-status-deck.usage'])
+  assert.deepEqual(m.Actions.map((a) => a.Name), ['AI Usage'])
+  for (const f of ['actions/project.png', 'keys/project.png']) assert.ok(!fs.existsSync(path.join(dir, 'imgs', f)), f)
+  assert.ok(!fs.existsSync(path.join(dir, 'ui', 'project.html')), 'project PI is gone')
   assert.ok(!fs.existsSync(path.join(dir, 'imgs', 'samples')), 'Phase 0 samples are not shipped')
   for (const f of ['actions/render-test.png', 'keys/render-test.png']) assert.ok(!fs.existsSync(path.join(dir, 'imgs', f)), f)
   assert.match(m.CategoryIcon, /category/)
@@ -159,31 +155,6 @@ test('TC-X05 repo contains no copied secrets or personal absolute paths', () => 
     assert.ok(privateRoots.every((dir) => !normalized.includes(dir)), `${path.relative(ROOT, f)} has a local absolute path`)
     assert.ok(!/C:\\\\?Users\\\\?[A-Za-z0-9_.-]+\\\\?(AppData|\.claude|\.codex|\.gemini)/i.test(t), `${path.relative(ROOT, f)} has a personal path`)
     assert.ok(!/(sk-ant-|sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{30,})/.test(t), `${path.relative(ROOT, f)} looks like it holds a key`)
-  }
-})
-
-test('TC-X06 state.json never carries raw ids, paths or UNC names even when Orca hands them over', () => {
-  const hostile = ['C:\\Users\\someone\\repo', '\\\\server\\share\\repo', '//server/share/repo', '/home/someone/repo', 'D:/work/x', '..\\..\\x']
-  const st = buildDeckState({
-    workspaces: hostile.map((id, i) => ({ id, hostId: i % 2 ? null : 'local', kind: 'worktree', name: id, project: id, path: id, branch: id, status: { state: 'done', unread: false, terminalCount: 1, lastActivityAt: 1 } })),
-    agentsByWorkspace: {},
-    now: Date.now()
-  })
-  assert.equal(st.projects.length, hostile.length)
-  assertNoPathValues(assert, st)
-  for (const p of st.projects) {
-    assert.match(p.key, /^local::ws_[0-9a-f]{16}$/)
-    assert.ok(!PATH_LIKE.test(p.name) && !p.name.includes('..'), p.name)
-  }
-})
-
-test('TC-X07 heartbeat is 15 s everywhere: bridge refresh, Stream Deck reader and documents', async () => {
-  const worker = fs.readFileSync(rel('bridge', 'src', 'worker.mjs'), 'utf8')
-  assert.match(worker, /REFRESH_MS = HEARTBEAT_MS/)
-  for (const doc of ['PLAN.md', 'VERIFICATION_SPEC.md']) {
-    const t = fs.readFileSync(rel('docs', doc), 'utf8')
-    assert.ok(!/10\s?s(?:마다| 주기)/.test(t), `${doc} still mentions a 10 s heartbeat`)
-    assert.match(t, /15\s?s/)
   }
 })
 

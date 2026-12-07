@@ -2,14 +2,12 @@
   "name": "ai-status-deck",
   "version": "0.0.1",
   "private": true,
-  "description": "Stream Deck Neo keys for Orca agent status and AI usage (Claude Code, Codex, Gemini). Local only, no network.",
+  "description": "AI Usage Deck: Claude / ChatGPT / Gemini subscription usage on Stream Deck keys. Local files only, no network.",
   "license": "UNLICENSED",
   "type": "module",
   "engines": { "node": ">=24" },
   "scripts": {
     "test": "node --test --test-reporter=spec test/",
-    "test:bridge": "orca plugin test bridge --json",
-    "validate:bridge": "orca plugin validate bridge --json",
     "samples": "node tools/gen-samples.mjs"
   },
   "dependencies": {}

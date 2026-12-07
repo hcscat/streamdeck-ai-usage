@@ -11,7 +11,8 @@
 // Account generation: a reader that knows which account its values belong to (Codex) attaches a
 // private key under the ACCOUNT_GENERATION symbol. Symbols are not serialized (JSON, Object.keys), so
 // the key never reaches logs, the Property Inspector or state files. When it changes, or the reader
-// reports `account_unverified`, both windows of that provider are dropped at once.
+// reports `account_unverified`, both windows of that provider are dropped at once. apply() hands the
+// current generation on under the same symbol (core/usage-alert.mjs re-baselines without blinking).
 import { normalizeWindow } from './usage.mjs'
 
 const WINDOW_KEYS = ['5h', '7d']
@@ -53,7 +54,10 @@ export function createUsageCache() {
         const shown = mine[w] ?? fresh
         windows[w] = { ...normalizeWindow(shown, w, now), held: Boolean(mine[w]) && shown !== fresh }
       }
-      return { provider, ...(result?.error ? { error: result.error } : {}), windows }
+      const out = { provider, ...(result?.error ? { error: result.error } : {}), windows }
+      // handed on (not serialized) so the blink state machine can re-baseline on an account switch
+      if (generations.has(provider)) out[ACCOUNT_GENERATION] = generations.get(provider)
+      return out
     },
     clear(provider) {
       if (provider) {

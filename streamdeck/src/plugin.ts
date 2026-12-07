@@ -1,51 +1,40 @@
-// Stream Deck plugin (SDK @elgato/streamdeck 3.x, manifest SDKVersion 2, Node 24). Phase 1: read-only 7-key MVP.
-// Reads only local files: state.json from the Orca bridge, the Claude/agy mirrors and Codex rollouts,
-// each below its own trusted root (core/atomic-file.mjs). All timing and delivery logic lives in
-// SDK-free core modules that are unit-tested in Node (TC-K01..K06, TC-U09, TC-F06/F07):
-//   - core/key-painter.mjs   per-key serialized setImage, hash recorded only after success and only
-//                            for the current key generation (forget() on willDisappear)
-//   - core/deck-scheduler.mjs 500 ms tick only while a visible key blinks, usage only for visible keys
-//   - core/usage-sources.mjs + usage-cache.mjs  per-provider isolation, last-good value per window
-//   - core/project-settings.mjs  PI project dropdown items, settings sanitizing, in-memory name view
-//   - core/project-inspector.mjs PI delivery: active-inspector + generation check, cache only after success
-// Project settings have ONE writer, the Property Inspector (projectKey, alias, projectName via label-setting);
-// the project action only reads them and keeps an in-memory view.
+// Stream Deck plugin (SDK @elgato/streamdeck 3.x, manifest SDKVersion 2, Node 24): AI Usage Deck v2.
+// One action: a usage key for Claude / ChatGPT (Codex) / Gemini, 5H or 7D. Reads only local files below
+// their trusted roots (core/atomic-file.mjs); no network, no child process. All timing and delivery logic
+// lives in SDK-free core modules that are unit-tested in Node (docs/specs/usage-only/VERIFICATION.md):
+//   - core/render.mjs          E design ring key (E1 / E2 / E3 traffic background, blink OFF frame)
+//   - core/usage-bands.mjs     settings, user boundaries, blink threshold
+//   - core/usage-sources.mjs   shared per-provider refresh (periodic and key press join one read)
+//   - core/usage-alert.mjs     blink triggers, 400 ms blink timer, key press flow
+//   - core/key-painter.mjs     per-key serialized setImage, hash recorded only after success
+//   - core/deck-dir.mjs        <LOCALAPPDATA>\AIStatusDeck, created only for Claude keys
+// Settings have ONE writer, the Property Inspector; the plugin never calls setSettings.
 import streamDeck, {
   action,
   SingletonAction,
   type DidReceiveSettingsEvent,
-  type KeyDownEvent,
   type KeyUpEvent,
-  type PropertyInspectorDidAppearEvent,
-  type PropertyInspectorDidDisappearEvent,
-  type SendToPluginEvent,
   type WillAppearEvent,
   type WillDisappearEvent
 } from '@elgato/streamdeck'
-import path from 'node:path'
-import { watchJson } from '../../core/atomic-file.mjs'
-import { deckLocation, interpretDeckState, readDeckState, STATE_FILE, STATE_SCHEMA, STATE_MAX_BYTES } from '../../core/state.mjs'
-import { readAllUsage } from '../../core/usage-sources.mjs'
-import { createUsageCache } from '../../core/usage-cache.mjs'
-import { renderProjectKey, renderUsageKey } from '../../core/render.mjs'
+import { createUsageRefresher } from '../../core/usage-sources.mjs'
+import { createUsageCache, ACCOUNT_GENERATION } from '../../core/usage-cache.mjs'
+import { renderUsageKey } from '../../core/render.mjs'
+import { sanitizeUsageSettings, settingsHash } from '../../core/usage-bands.mjs'
+import { createUsageAlert, createBlinkScheduler, createClickController } from '../../core/usage-alert.mjs'
 import { createKeyPainter, createSerialRunner } from '../../core/key-painter.mjs'
-import { projectOptions, projectView, projectLabel, sanitizeProjectSettings, PROJECT_SOURCE_EVENT } from '../../core/project-settings.mjs'
-import { createInspectorChannel } from '../../core/project-inspector.mjs'
-import { nextProjectTickMs, usageProvidersNeeded, nextUsageTickMs } from '../../core/deck-scheduler.mjs'
+import { createDeckDirGuard } from '../../core/deck-dir.mjs'
+import { usageProvidersNeeded, nextUsageTickMs } from '../../core/deck-scheduler.mjs'
 
 type Provider = 'claude' | 'codex' | 'gemini'
-type ProjectSettings = { projectKey?: string; alias?: string; projectName?: string }
-type UsageSettings = { provider?: Provider; window?: '5h' | '7d'; mode?: 'remaining' | 'used' }
-type KeyHandle = { id: string; isKey(): boolean; setImage(image?: string): Promise<void> }
-type Project = { key: string; name: string; deck_state: string; counts: { working: number; attention: number; done: number } }
-type ReadResult = { ok: boolean; value?: unknown; code?: string }
-/** The SDK's JsonValue (not re-exported by @elgato/streamdeck 3.x), taken from the PI message API. */
-type JsonValue = Parameters<typeof streamDeck.ui.sendToPropertyInspector>[0]
+type Win = '5h' | '7d'
+type RawSettings = { [key: string]: string | number | boolean | null | undefined }
+type KeySettings = ReturnType<typeof sanitizeUsageSettings>
+type KeyHandle = { id: string; isKey(): boolean; setImage(image?: string): Promise<void>; showOk(): Promise<void>; showAlert(): Promise<void> }
+type UsageResult = { provider: string; error?: string; windows: Record<Win, any>; [ACCOUNT_GENERATION]?: string }
 
-const LONG_PRESS_MS = 500
-const PROVIDERS: readonly Provider[] = ['claude', 'codex', 'gemini']
 const svgUrl = (svg: string) => `data:image/svg+xml;charset=utf8,${encodeURIComponent(svg)}`
-const log = streamDeck.logger.createScope('ai-status-deck')
+const log = streamDeck.logger.createScope('ai-usage-deck')
 const codeOf = (e: unknown) => {
   const c = (e as { code?: unknown } | null)?.code
   return typeof c === 'string' && /^[A-Za-z_]{1,40}$/.test(c) ? c : 'error'
@@ -53,9 +42,9 @@ const codeOf = (e: unknown) => {
 
 // ---------- visible keys (willAppear .. willDisappear) ----------
 const handles = new Map<string, KeyHandle>()
-const projectKeys = new Map<string, ProjectSettings>()
-const usageKeys = new Map<string, UsageSettings>()
-const downAt = new Map<string, number>()
+const keys = new Map<string, KeySettings>()
+const usage: Partial<Record<Provider, UsageResult>> = {}
+let usageTimer: ReturnType<typeof setTimeout> | null = null
 
 const painter = createKeyPainter({
   setImage: async (id: string, svg: string) => {
@@ -66,219 +55,134 @@ const painter = createKeyPainter({
   onError: (e: unknown) => log.warn(`setImage failed: ${codeOf(e)}`)
 })
 
-// ---------- project keys: state.json ----------
-const deckLoc = deckLocation()
-let lastRead: ReadResult = { ok: false, code: 'missing' }
-let deck = interpretDeckState(lastRead, Date.now())
-let watcher: { close(): void } | null = null
-let projectTimer: ReturnType<typeof setTimeout> | null = null
-const attentionSeen = new Map<string, number>()
+const deckGuard = createDeckDirGuard()
+const alert = createUsageAlert()
 
-function findProject(key: string | undefined): Project | null {
-  if (!key) return null
-  return ((deck.state?.projects ?? []) as Project[]).find((p) => p.key === key) ?? null
+function imageFor(id: string, frame: 'steady' | 'off' = 'steady') {
+  const s = keys.get(id)
+  if (!s) return null
+  return renderUsageKey({
+    provider: s.provider, window: s.window, mode: s.mode, usage: usage[s.provider]?.windows?.[s.window] ?? null,
+    now: Date.now(), bgStyle: s.bgStyle, trafficBg: s.trafficBg, bands: s.bands, frame
+  })
 }
 
-function ensureWatcher() {
-  if (watcher || projectKeys.size === 0 || !deckLoc.dir) return
-  watcher = watchJson(
-    path.join(deckLoc.dir, STATE_FILE),
-    (r: ReadResult) => {
-      lastRead = r
-      void paintProjects()
-    },
-    { localOnly: true, readOptions: { ...STATE_SCHEMA, maxBytes: STATE_MAX_BYTES, root: deckLoc.root } }
-  )
-}
-function stopWatcherIfUnused() {
-  if (projectKeys.size > 0 || !watcher) return
-  watcher.close()
-  watcher = null
+async function paintKey(id: string, frame?: 'steady' | 'off') {
+  // the blink scheduler's 'on' frame is the normal (steady) face
+  const img = imageFor(id, frame ?? (blinker.frame(id) === 'off' ? 'off' : 'steady'))
+  if (img) await painter.paint(id, img)
 }
 
-const paintProjects = createSerialRunner(
-  async () => {
-    if (projectTimer) clearTimeout(projectTimer)
-    projectTimer = null
-    const now = Date.now()
-    deck = interpretDeckState(lastRead, now)
-    const visible: { deck_state: string; attentionSince: number | null }[] = []
-    for (const [id, s] of projectKeys) {
-      const p = findProject(s.projectKey)
-      const view = projectView(s, p) // memory only: the last seen name stays as the label if the project goes away
-      if (view !== s) projectKeys.set(id, view)
-      const state = p ? p.deck_state : s.projectKey ? 'unknown' : 'idle'
-      if (p && state === 'attention') {
-        if (!attentionSeen.has(p.key)) attentionSeen.set(p.key, now)
-      } else if (p) attentionSeen.delete(p.key)
-      const since = p ? (attentionSeen.get(p.key) ?? null) : null
-      visible.push({ deck_state: state, attentionSince: since })
-      const img = renderProjectKey({ label: projectLabel(view, p), deck_state: state, counts: p?.counts, attentionSince: since, now, connected: deck.connected })
-      await painter.paint(id, img)
-    }
-    const delay = nextProjectTickMs({ visible, deck: { connected: deck.connected, heartbeatAt: deck.heartbeatAt }, now: Date.now() })
-    if (delay !== null) projectTimer = setTimeout(() => void paintProjects(), delay)
-    await pushProjectOptions()
-  },
-  (e: Error) => log.error(`project repaint failed: ${codeOf(e)}`)
-)
-
-// ---------- project Property Inspector: dropdown datasource (sdpi-components v4) ----------
-// The PI asks with sendToPlugin {event: "getProjects"}; the answer and every later change while the
-// inspector stays open go back as sendToPropertyInspector {event, items}. Items carry project names and
-// opaque keys only (core/project-settings.mjs); the PI binds them as text.
-const inspector = createInspectorChannel({
-  send: (payload) => streamDeck.ui.sendToPropertyInspector(payload),
-  activeId: () => streamDeck.ui.action?.id ?? null,
-  onError: (e: unknown) => log.warn(`sendToPropertyInspector failed: ${codeOf(e)}`)
+const blinker = createBlinkScheduler({
+  onTick: (ids: string[]) => {
+    for (const id of ids) void paintKey(id)
+  }
 })
 
-/** The deck state for the list: the live watcher's view, or one bounded read when no key is watching. */
-function deckForInspector() {
-  if (watcher || !deckLoc.dir) return interpretDeckState(lastRead, Date.now())
-  return readDeckState(path.join(deckLoc.dir, STATE_FILE), Date.now(), { root: deckLoc.root })
-}
-
-const pushProjectOptions = () => inspector.push((id: string) => projectOptions(deckForInspector(), projectKeys.get(id) ?? {}))
-
-@action({ UUID: 'local.ai-status-deck.project' })
-class ProjectAction extends SingletonAction<ProjectSettings> {
-  override onWillAppear(ev: WillAppearEvent<ProjectSettings>) {
-    handles.set(ev.action.id, ev.action as unknown as KeyHandle)
-    projectKeys.set(ev.action.id, sanitizeProjectSettings(ev.payload.settings))
-    ensureWatcher()
-    void paintProjects()
-  }
-  override onWillDisappear(ev: WillDisappearEvent<ProjectSettings>) {
-    const id = ev.action.id
-    handles.delete(id)
-    projectKeys.delete(id)
-    downAt.delete(id)
-    painter.forget(id)
-    inspector.disappear(id)
-    stopWatcherIfUnused()
-    void paintProjects()
-  }
-  override onDidReceiveSettings(ev: DidReceiveSettingsEvent<ProjectSettings>) {
-    if (!handles.has(ev.action.id)) return // settings of a key that is not (or no longer) visible
-    projectKeys.set(ev.action.id, sanitizeProjectSettings(ev.payload.settings))
-    void paintProjects()
-  }
-  override async onPropertyInspectorDidAppear(ev: PropertyInspectorDidAppearEvent<ProjectSettings>) {
-    inspector.appear(ev.action.id) // the SDK has already made this the current inspector
-    await pushProjectOptions() // delivers a getProjects that arrived before this event
-  }
-  override onPropertyInspectorDidDisappear(ev: PropertyInspectorDidDisappearEvent<ProjectSettings>) {
-    inspector.disappear(ev.action.id)
-  }
-  override async onSendToPlugin(ev: SendToPluginEvent<JsonValue, ProjectSettings>) {
-    const p = ev.payload as { event?: unknown } | null
-    if (!p || typeof p !== 'object' || p.event !== PROJECT_SOURCE_EVENT) return
-    inspector.request(ev.action.id) // never moves the target: answered now if shown, else when it is shown
-    await pushProjectOptions()
-  }
-  override onKeyDown(ev: KeyDownEvent<ProjectSettings>) {
-    downAt.set(ev.action.id, Date.now())
-  }
-  override onKeyUp(ev: KeyUpEvent<ProjectSettings>) {
-    // Phase 1 is read-only: a press forces a re-send of the current image (no focus/write).
-    downAt.delete(ev.action.id)
-    painter.forget(ev.action.id)
-    void paintProjects()
-  }
-}
-
-// ---------- usage keys: three local sources, only while a usage key is visible ----------
-const usageCache = createUsageCache()
-const codexCache = new Map<string, unknown>()
-const usageInFlight = new Map<string, Promise<unknown>>()
-const usage: Record<string, { windows: Record<'5h' | '7d', unknown> }> = {}
-let usageTimer: ReturnType<typeof setTimeout> | null = null
-
-const usageSettings = (s: UsageSettings) => ({
-  provider: PROVIDERS.includes(s.provider as Provider) ? (s.provider as Provider) : 'claude',
-  window: s.window === '7d' ? '7d' : '5h',
-  mode: s.mode === 'used' ? 'used' : 'remaining'
-}) as Required<UsageSettings>
-
-const paintUsage = createSerialRunner(
+const paintAll = createSerialRunner(
   async () => {
-    const now = Date.now()
-    for (const [id, raw] of usageKeys) {
-      const s = usageSettings(raw)
-      const img = renderUsageKey({ provider: s.provider, window: s.window, mode: s.mode, usage: usage[s.provider]?.windows?.[s.window] ?? null, now })
-      await painter.paint(id, img)
-    }
+    for (const id of keys.keys()) await paintKey(id)
   },
   (e: Error) => log.error(`usage repaint failed: ${codeOf(e)}`)
 )
+
+/** A new provider result: decide blinking per key (core/usage-alert.mjs), then repaint. */
+function onProviderResult(name: string, result: UsageResult) {
+  usage[name as Provider] = result
+  const now = Date.now()
+  for (const [id, s] of keys) {
+    if (s.provider !== name) continue
+    const fire = alert.observe(id, {
+      view: result.windows?.[s.window] ?? null, mode: s.mode, bands: s.bands,
+      cfgHash: settingsHash(s), accountGen: result[ACCOUNT_GENERATION] ?? null, now
+    })
+    if (fire && !clicks.isFeedbackPending(id)) blinker.start(id)
+  }
+  void paintAll()
+}
+
+const refresher = createUsageRefresher({ cache: createUsageCache(), codexCache: new Map(), onResult: onProviderResult })
 
 const refreshUsage = createSerialRunner(
   async () => {
     if (usageTimer) clearTimeout(usageTimer)
     usageTimer = null
-    const needed = usageProvidersNeeded([...usageKeys.values()].map(usageSettings))
+    const needed = usageProvidersNeeded([...keys.values()])
     if (needed.size === 0) return
-    void paintUsage()
-    await readAllUsage({
-      now: Date.now(), cache: usageCache, only: needed, codexCache, inFlight: usageInFlight,
-      onResult: (name: string, result: { windows: Record<'5h' | '7d', unknown> }) => {
-        usage[name] = result
-        void paintUsage()
-      }
-    })
-    if (usageKeys.size > 0) usageTimer = setTimeout(() => void refreshUsage(), nextUsageTickMs(Date.now()))
+    void paintAll()
+    await Promise.allSettled([...needed].map((p) => refresher.refresh(p)))
+    if (keys.size > 0) usageTimer = setTimeout(() => void refreshUsage(), nextUsageTickMs(Date.now()))
   },
   (e: Error) => log.error(`usage refresh failed: ${codeOf(e)}`)
 )
 
+async function sendSteadyFrame(id: string) {
+  painter.forget(id)
+  await paintKey(id, 'steady')
+}
+
+const clicks = createClickController({
+  refresh: (provider: string) => refresher.refresh(provider),
+  cancelBlink: (id: string) => blinker.cancel(id),
+  paintSteady: sendSteadyFrame,
+  forceRepaint: sendSteadyFrame,
+  showOk: async (id: string) => handles.get(id)?.showOk().catch((e: unknown) => log.warn(`showOk failed: ${codeOf(e)}`)),
+  showAlert: async (id: string) => handles.get(id)?.showAlert().catch((e: unknown) => log.warn(`showAlert failed: ${codeOf(e)}`))
+})
+
+/** Logs only the code when the deck folder for Claude keys could not be prepared (no paths). */
+function reportDeck(r: { ok: boolean; code?: string }) {
+  if (!r.ok) log.warn(`deck folder not ready: ${codeOf(r)}`)
+}
+
 @action({ UUID: 'local.ai-status-deck.usage' })
-class UsageAction extends SingletonAction<UsageSettings> {
-  override onWillAppear(ev: WillAppearEvent<UsageSettings>) {
-    handles.set(ev.action.id, ev.action as unknown as KeyHandle)
-    usageKeys.set(ev.action.id, ev.payload.settings ?? {})
+class UsageAction extends SingletonAction<RawSettings> {
+  override onWillAppear(ev: WillAppearEvent<RawSettings>) {
+    const id = ev.action.id
+    handles.set(id, ev.action as unknown as KeyHandle)
+    const s = sanitizeUsageSettings(ev.payload.settings)
+    keys.set(id, s)
+    alert.forget(id) // the first value after appearing is a baseline, never a blink
+    if (s.provider === 'claude') reportDeck(deckGuard.onClaudeKey()) // one non-recursive mkdir at most
     void refreshUsage()
   }
-  override onWillDisappear(ev: WillDisappearEvent<UsageSettings>) {
+  override onWillDisappear(ev: WillDisappearEvent<RawSettings>) {
     const id = ev.action.id
     handles.delete(id)
-    usageKeys.delete(id)
-    downAt.delete(id)
+    keys.delete(id)
+    blinker.cancel(id)
+    alert.forget(id)
+    clicks.forget(id)
     painter.forget(id)
-    void refreshUsage() // stops the timer when it was the last one
+    void refreshUsage() // stops the timer when it was the last key
   }
-  override onDidReceiveSettings(ev: DidReceiveSettingsEvent<UsageSettings>) {
-    if (!handles.has(ev.action.id)) return // settings of a key that is not (or no longer) visible
-    usageKeys.set(ev.action.id, ev.payload.settings ?? {})
+  override onDidReceiveSettings(ev: DidReceiveSettingsEvent<RawSettings>) {
+    const id = ev.action.id
+    if (!handles.has(id)) return // settings of a key that is not (or no longer) visible
+    const before = keys.get(id)
+    const s = sanitizeUsageSettings(ev.payload.settings)
+    keys.set(id, s)
+    if (s.provider === 'claude' && before?.provider !== 'claude') reportDeck(deckGuard.onClaudeKey()) // PI switched to Claude
+    if (!before || settingsHash(before) !== settingsHash(s)) blinker.cancel(id)
     void refreshUsage()
   }
-  override onKeyDown(ev: KeyDownEvent<UsageSettings>) {
-    downAt.set(ev.action.id, Date.now())
-  }
-  override async onKeyUp(ev: KeyUpEvent<UsageSettings>) {
-    const s = usageSettings(ev.payload.settings ?? {})
-    const held = Date.now() - (downAt.get(ev.action.id) ?? Date.now())
-    downAt.delete(ev.action.id)
-    if (held >= LONG_PRESS_MS) s.mode = s.mode === 'remaining' ? 'used' : 'remaining' // long: remaining <-> used
-    else s.window = s.window === '5h' ? '7d' : '5h' // short: 5h <-> 7d
-    usageKeys.set(ev.action.id, s)
-    try {
-      await ev.action.setSettings(s)
-    } catch (e) {
-      log.warn(`setSettings failed: ${codeOf(e)}`)
-    }
-    void refreshUsage()
+  override async onKeyUp(ev: KeyUpEvent<RawSettings>) {
+    const id = ev.action.id
+    const s = keys.get(id) ?? sanitizeUsageSettings(ev.payload.settings)
+    await clicks.press(id, s)
   }
 }
 
 // ---------- wiring ----------
-streamDeck.actions.registerAction(new ProjectAction())
 streamDeck.actions.registerAction(new UsageAction())
 
-// After sleep the device may have lost its images: resend everything once.
+// After sleep the device may have lost its images and the values are old: re-baseline and resend once.
 streamDeck.system.onSystemDidWakeUp(() => {
-  for (const id of handles.keys()) painter.forget(id)
-  void paintProjects()
+  alert.rebaselineAll()
+  for (const id of handles.keys()) {
+    blinker.cancel(id)
+    painter.forget(id)
+  }
   void refreshUsage()
 })
 process.on('unhandledRejection', (e: unknown) => log.error(`unhandled rejection: ${codeOf(e)}`))

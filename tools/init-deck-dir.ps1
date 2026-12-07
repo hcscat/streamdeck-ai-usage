@@ -3,8 +3,8 @@
   Checks (default), creates and hardens (-Apply) or undoes (-Rollback) the AI Status Deck output folder.
 
 .DESCRIPTION
-  Optional (advanced) step. In the zero-config install the Orca bridge creates %LOCALAPPDATA%\AIStatusDeck
-  itself (only that last folder, below a trusted existing parent; core ensureTrustedDir). This script
+  Optional (advanced) step. In the zero-config install a Claude usage key prompts the Stream Deck plugin
+  to create %LOCALAPPDATA%\AIStatusDeck below a trusted existing parent. This script
   additionally hardens the folder's owner and DACL and records the change. The Claude statusline mirror
   never creates the folder. This is also the operating root that the Stream Deck plugin and the mirror
   check (PLAN 6.1/6.2).
@@ -19,7 +19,7 @@
       current user, SYSTEM, Administrators (FullControl, inherited by children)
     - -Apply writes an install record (JSON) to -RecordDir (default %TEMP%): path, created, sddl_before
     - -Rollback -RecordFile <record>: a folder this run created is removed only if it holds nothing but
-      the deck's own files (state.json, claude-usage.json, their temp files); otherwise it is kept
+      claude-usage.json and its temporary files; otherwise it is kept
       (exit 36). An existing folder gets its saved ACL back; its files are never touched.
 
   Output: human-readable lines, then one line "RESULT {json}".
@@ -58,7 +58,7 @@ $admins = New-Object System.Security.Principal.SecurityIdentifier 'S-1-5-32-544'
 $allowed = @($me.Value, $system.Value, $admins.Value)
 $writeRights = [int64]([System.Security.AccessControl.FileSystemRights]'WriteData, AppendData, WriteExtendedAttributes, WriteAttributes, Delete, DeleteSubdirectoriesAndFiles, ChangePermissions, TakeOwnership')
 $writeMask = $writeRights -bor 0x10000000 -bor 0x40000000  # + GENERIC_ALL, GENERIC_WRITE
-$ownFiles = '^(state\.json|claude-usage\.json|\.(state|claude-usage)\.json\.\d+\.[a-z0-9]+\.tmp)$'
+$ownFiles = '^(claude-usage\.json|\.claude-usage\.json\.\d+\.[a-z0-9]+\.tmp)$'
 $sections = [System.Security.AccessControl.AccessControlSections]::Access
 
 # ---------- rollback ----------

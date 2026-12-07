@@ -1,57 +1,69 @@
-// 144x144 key images as SVG strings (Stream Deck setImage accepts data:image/svg+xml).
-// Pure: inputs in, { svg, hash } out. The hash is of the SVG text only, so heartbeat-only state
-// changes and sub-minute clock ticks produce the same hash and the plugin can skip setImage.
-import { formatDuration, formatAge } from './usage.mjs'
+// 144x144 usage key images (E design v2) as SVG strings; Stream Deck setImage accepts
+// data:image/svg+xml. Pure: inputs in, { svg, hash } out. The hash is of the SVG text only, so
+// sub-minute clock ticks produce the same hash and the plugin can skip setImage.
+//
+// Layout: circular progress ring (centre 72,56, outer radius 47, fixed 1.5x stroke 13.5 -> R 40.25,
+// inner radius 33.5) starting at 12 o'clock, a dark medallion (r 34.5) behind the official brand
+// icon (inline 24x24 path, 46 px; no external URL), and one bottom line "5H 1h 49m" (window and time
+// to reset only: no %, no model name, English only).
+// Styles: E1 dark brand tint + traffic-light ring (default), E2 vivid brand colour + high-contrast ring,
+// E3 (trafficBg) the whole key in the band colour. Stale and reset-passed values use a dashed ring.
+// The blink OFF frame keeps ring, icon and time on #0f172a with an 8 px border in the state colour.
+import { formatDuration } from './usage.mjs'
+import { usageView, bandOf, DEFAULT_BANDS } from './usage-bands.mjs'
 
-export const COLORS = Object.freeze({
-  attention: '#E8590C',
-  attentionOff: '#5C2405',
-  failure: '#C92A2A',
-  working: '#1971C2',
-  done_unread: '#2F9E44',
-  done: '#24352A',
-  idle: '#343A40',
-  unknown: '#495057',
-  offline: '#212529',
-  text: '#FFFFFF',
-  subtext: '#CED4DA',
+export const RING = Object.freeze({ cx: 72, cy: 56, outer: 47, stroke: 13.5, r: 40.25, inner: 33.5, medallion: 34.5, iconPx: 46 })
+const MEDALLION_FILL = '#12151d'
+const DASH = '10 6'
+const FONT = "'Segoe UI',Arial,sans-serif"
+
+/** Official brand icons, 24x24 view box (used only to identify the subscription; not affiliated). */
+export const ICONS = Object.freeze({
+  claude: Object.freeze({
+    paths: [{ d: 'M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z', fill: '#D97757', rule: 'nonzero' }],
+    gradients: []
+  }),
+  codex: Object.freeze({
+    paths: [{ d: 'M9.205 8.658v-2.26c0-.19.072-.333.238-.428l4.543-2.616c.619-.357 1.356-.523 2.117-.523 2.854 0 4.662 2.212 4.662 4.566 0 .167 0 .357-.024.547l-4.71-2.759a.797.797 0 00-.856 0l-5.97 3.473zm10.609 8.8V12.06c0-.333-.143-.57-.429-.737l-5.97-3.473 1.95-1.118a.433.433 0 01.476 0l4.543 2.617c1.309.76 2.189 2.378 2.189 3.948 0 1.808-1.07 3.473-2.76 4.163zM7.802 12.703l-1.95-1.142c-.167-.095-.239-.238-.239-.428V5.899c0-2.545 1.95-4.472 4.591-4.472 1 0 1.927.333 2.712.928L8.23 5.067c-.285.166-.428.404-.428.737v6.898zM12 15.128l-2.795-1.57v-3.33L12 8.658l2.795 1.57v3.33L12 15.128zm1.796 7.23c-1 0-1.927-.332-2.712-.927l4.686-2.712c.285-.166.428-.404.428-.737v-6.898l1.974 1.142c.167.095.238.238.238.428v5.233c0 2.545-1.974 4.472-4.614 4.472zm-5.637-5.303l-4.544-2.617c-1.308-.761-2.188-2.378-2.188-3.948A4.482 4.482 0 014.21 6.327v5.423c0 .333.143.571.428.738l5.947 3.449-1.95 1.118a.432.432 0 01-.476 0zm-.262 3.9c-2.688 0-4.662-2.021-4.662-4.519 0-.19.024-.38.047-.57l4.686 2.71c.286.167.571.167.856 0l5.97-3.448v2.26c0 .19-.07.333-.237.428l-4.543 2.616c-.619.357-1.356.523-2.117.523zm5.899 2.83a5.947 5.947 0 005.827-4.756C22.287 18.339 24 15.84 24 13.296c0-1.665-.713-3.282-1.998-4.448.119-.5.19-.999.19-1.498 0-3.401-2.759-5.947-5.946-5.947-.642 0-1.26.095-1.88.31A5.962 5.962 0 0010.205 0a5.947 5.947 0 00-5.827 4.757C1.713 5.447 0 7.945 0 10.49c0 1.666.713 3.283 1.998 4.448-.119.5-.19 1-.19 1.499 0 3.401 2.759 5.946 5.946 5.946.642 0 1.26-.095 1.88-.309a5.96 5.96 0 004.162 1.713z', fill: '#FFFFFF', rule: 'evenodd' }],
+    gradients: []
+  }),
+  gemini: (() => {
+    const d = 'M20.616 10.835a14.147 14.147 0 01-4.45-3.001 14.111 14.111 0 01-3.678-6.452.503.503 0 00-.975 0 14.134 14.134 0 01-3.679 6.452 14.155 14.155 0 01-4.45 3.001c-.65.28-1.318.505-2.002.678a.502.502 0 000 .975c.684.172 1.35.397 2.002.677a14.147 14.147 0 014.45 3.001 14.112 14.112 0 013.679 6.453.502.502 0 00.975 0c.172-.685.397-1.351.677-2.003a14.145 14.145 0 013.001-4.45 14.113 14.113 0 016.453-3.678.503.503 0 000-.975 13.245 13.245 0 01-2.003-.678z'
+    return Object.freeze({
+      paths: [{ d, fill: '#3186FF' }, { d, fill: 'url(#gem-0)' }, { d, fill: 'url(#gem-1)' }, { d, fill: 'url(#gem-2)' }],
+      gradients: [
+        { id: 'gem-0', x1: 7, y1: 15.5, x2: 11, y2: 12, color: '#08B962', offset: 1 },
+        { id: 'gem-1', x1: 8, y1: 5.5, x2: 11.5, y2: 11, color: '#F94543', offset: 1 },
+        { id: 'gem-2', x1: 3.5, y1: 13.5, x2: 17.5, y2: 12, color: '#FABC12', offset: 0.46 }
+      ]
+    })
+  })()
 })
 
-/**
- * Usage key backgrounds by REMAINING % (also in "사용 %" mode), readable from a distance (Phase 1 feedback 2).
- * fg is used for every text, the gauge fill and (translucent) its track; each pair is >= 4.5:1 (TC-R10).
- */
-export const USAGE_BANDS = Object.freeze({
-  high: Object.freeze({ bg: '#1B7A43', fg: '#FFFFFF' }), // >= 51 % left
-  mid: Object.freeze({ bg: '#EAB308', fg: '#111827' }), // 20..50 % left: dark text, never white on yellow
-  low: Object.freeze({ bg: '#C92A2A', fg: '#FFFFFF' }), // <= 19 % left
-  neutral: Object.freeze({ bg: '#1F2328', fg: '#FFFFFF' }) // 리셋됨 / 값 없음: not to be confused with a level
+/** Key colours per style. E1 background tints, E2 brand colours, ring colours per band. */
+export const STYLE = Object.freeze({
+  e1: Object.freeze({
+    bg: Object.freeze({ claude: '#231612', codex: '#10201d', gemini: '#131a2e' }),
+    ring: Object.freeze({ safe: '#22c55e', warn: '#eab308', danger: '#ef4444' }),
+    fg: '#ffffff',
+    border: true
+  }),
+  e2: Object.freeze({
+    bg: Object.freeze({ claude: '#9a4322', codex: '#0f766e', gemini: '#1d4ed8' }),
+    ring: Object.freeze({ safe: '#ffffff', warn: '#fef08a', danger: '#fecaca' }),
+    fg: '#ffffff',
+    border: false
+  })
 })
-
-/**
- * 'high' (>= 51), 'mid' (20..50), 'low' (<= 19) or 'neutral' when there is no number. The value is the
- * displayed (rounded) remaining % from normalizeWindow, so the colour always matches the number shown.
- */
-export function usageBand(remainingPct) {
-  if (typeof remainingPct !== 'number' || !Number.isFinite(remainingPct)) return 'neutral'
-  if (remainingPct >= 51) return 'high'
-  if (remainingPct >= 20) return 'mid'
-  return 'low'
-}
-
-const STATE_TEXT = Object.freeze({
-  attention: '확인필요',
-  failure: '실패',
-  working: '작업중',
-  done_unread: '완료',
-  done: '완료',
-  idle: '대기',
-  unknown: '미확인'
+/** E3: the whole key in the band colour (trafficBg). */
+export const TRAFFIC_BG = Object.freeze({
+  safe: Object.freeze({ bg: '#15803d', fg: '#ffffff' }),
+  warn: Object.freeze({ bg: '#eab308', fg: '#111827' }),
+  danger: Object.freeze({ bg: '#dc2626', fg: '#ffffff' })
 })
-
-const PROVIDER = Object.freeze({ claude: 'Claude', codex: 'Codex', gemini: 'Gemini' })
-const FONT = "'Malgun Gothic','Segoe UI',sans-serif"
-export const BLINK_MS = 12_000
+/** State colour of the blink OFF frame border (and of its ring in E3). */
+export const STATE_COLOR = STYLE.e1.ring
+export const BLINK_OFF_BG = '#0f172a'
 
 export function escapeXml(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[c])
@@ -67,80 +79,79 @@ export function fnv1a(text) {
   return h.toString(16).padStart(8, '0')
 }
 
-/** 1 Hz blink (on/off 500 ms) for the first 12 s of attention, then steady. */
-export function attentionPhase(since, now) {
-  const t = now - since
-  if (!Number.isFinite(t) || t < 0) return 'on'
-  if (t >= BLINK_MS) return 'steady'
-  return Math.floor(t / 500) % 2 === 0 ? 'on' : 'off'
+const num = (n) => String(Math.round(n * 1000) / 1000)
+
+function iconSvg(provider) {
+  const icon = ICONS[provider] ?? ICONS.claude
+  const x = RING.cx - RING.iconPx / 2
+  const y = RING.cy - RING.iconPx / 2
+  const defs = icon.gradients.length
+    ? `<defs>${icon.gradients.map((g) => `<linearGradient id="${g.id}" gradientUnits="userSpaceOnUse" x1="${g.x1}" y1="${g.y1}" x2="${g.x2}" y2="${g.y2}"><stop offset="0" stop-color="${g.color}"/><stop offset="${g.offset}" stop-color="${g.color}" stop-opacity="0"/></linearGradient>`).join('')}</defs>`
+    : ''
+  const paths = icon.paths.map((p) => `<path d="${p.d}" fill="${p.fill}"${p.rule ? ` fill-rule="${p.rule}"` : ''}/>`).join('')
+  return `<svg x="${x}" y="${y}" width="${RING.iconPx}" height="${RING.iconPx}" viewBox="0 0 24 24">${defs}${paths}</svg>`
 }
 
-function truncate(s, max) {
-  const chars = [...String(s ?? '')]
-  return chars.length > max ? chars.slice(0, max - 1).join('') + '…' : chars.join('')
+function ringSvg(pct, color, trackColor, dashed) {
+  const { cx, cy, r, stroke } = RING
+  const dash = dashed ? ` stroke-dasharray="${DASH}"` : ''
+  const track = `<circle class="track" cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${trackColor}" stroke-opacity="0.22" stroke-width="${stroke}"${dash}/>`
+  if (pct === null || pct <= 0) return track
+  const rotate = ` transform="rotate(-90 ${cx} ${cy})"`
+  if (pct >= 100) return `${track}<circle class="arc" cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${color}" stroke-width="${stroke}"${dash}${rotate} data-pct="100"/>`
+  const a = (2 * Math.PI * pct) / 100
+  const d = `M ${num(cx + r)} ${num(cy)} A ${r} ${r} 0 ${pct > 50 ? 1 : 0} 1 ${num(cx + r * Math.cos(a))} ${num(cy + r * Math.sin(a))}`
+  const cap = dashed ? '' : ' stroke-linecap="round"'
+  return `${track}<path class="arc" d="${d}" fill="none" stroke="${color}" stroke-width="${stroke}"${cap}${dash}${rotate} data-pct="${pct}"/>`
 }
 
-const text = (x, y, size, fill, body, extra = '') =>
-  `<text x="${x}" y="${y}" font-family="${FONT}" font-size="${size}" font-weight="700" fill="${fill}" text-anchor="middle"${extra}>${escapeXml(body)}</text>`
+/** The bottom line: "5H 1h 49m", "7D 3d 2h", "5H <1m" or "5H --". */
+export function footText(window, view, now) {
+  const label = window === '7d' ? '7D' : '5H'
+  if (view.state === 'none' || view.state === 'reset') return `${label} --`
+  const t = formatDuration(view.resetsAt - now)
+  return `${label} ${t || '--'}`
+}
 
-function frame(fill, inner, border = '') {
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="144" height="144" viewBox="0 0 144 144"><rect x="0" y="0" width="144" height="144" rx="16" fill="${fill}"${border}/>${inner}</svg>`
+/**
+ * @param {{provider: 'claude'|'codex'|'gemini', window: '5h'|'7d', mode: 'remaining'|'used', usage: object|null,
+ *   now: number, bgStyle?: 'e1'|'e2', trafficBg?: boolean, bands?: object, frame?: 'steady'|'off'}} p
+ */
+export function renderUsageKey({ provider, window, mode, usage, now, bgStyle = 'e1', trafficBg = false, bands = DEFAULT_BANDS, frame = 'steady' }) {
+  const style = STYLE[bgStyle] ?? STYLE.e1
+  const prov = ICONS[provider] ? provider : 'claude'
+  // A paint can run between provider refreshes, including at the exact reset time.
+  const resetPassed = Number.isFinite(usage?.resets_at) && usage.resets_at <= now
+  const display = resetPassed && (usage.state === 'ok' || usage.state === 'stale')
+    ? { ...usage, state: 'reset' }
+    : usage
+  const view = usageView(display)
+  const band = bandOf(display, mode, bands)
+  const pct = view.state === 'none' ? null : mode === 'used' ? view.used : view.remaining
+  const off = frame === 'off'
+  const traffic = trafficBg && band !== 'none' ? TRAFFIC_BG[band] : null
+
+  let bg = style.bg[prov]
+  let fg = style.fg
+  let ring = band === 'none' ? fg : style.ring[band]
+  let frameRect
+  if (off) {
+    bg = BLINK_OFF_BG
+    fg = '#ffffff'
+    if (traffic) ring = STATE_COLOR[band]
+    const border = band === 'none' ? '#ffffff' : STATE_COLOR[band]
+    frameRect = `<rect width="144" height="144" rx="18" fill="${bg}"/><rect x="4" y="4" width="136" height="136" rx="14" fill="none" stroke="${border}" stroke-width="8"/>`
+  } else {
+    if (traffic) {
+      bg = traffic.bg
+      fg = traffic.fg
+      ring = traffic.fg
+    }
+    const border = style.border && !traffic ? ' stroke="#ffffff" stroke-opacity="0.16" stroke-width="2"' : ''
+    frameRect = `<rect width="144" height="144" rx="18" fill="${bg}"${border}/>`
+  }
+  const medallion = `<circle cx="${RING.cx}" cy="${RING.cy}" r="${RING.medallion}" fill="${MEDALLION_FILL}"/>`
+  const text = `<text x="72" y="131" font-family="${FONT}" font-size="21" font-weight="700" fill="${fg}" text-anchor="middle">${escapeXml(footText(window, view, now))}</text>`
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="144" height="144" viewBox="0 0 144 144">${frameRect}${ringSvg(pct, ring, fg, view.dashed)}${medallion}${iconSvg(prov)}${text}</svg>`
   return { svg, hash: fnv1a(svg) }
-}
-
-/**
- * @param {{label: string, deck_state: string, counts?: {working:number, attention:number, done:number}, attentionSince?: number|null, now: number, connected: boolean}} p
- */
-export function renderProjectKey({ label, deck_state, counts = { working: 0, attention: 0, done: 0 }, attentionSince = null, now, connected }) {
-  const state = STATE_TEXT[deck_state] ? deck_state : 'idle'
-  let fill = COLORS[state]
-  let border = ''
-  if (state === 'attention') {
-    const phase = attentionPhase(attentionSince ?? now, now)
-    if (phase === 'off') fill = COLORS.attentionOff
-    if (phase === 'steady') border = ' stroke="#FFFFFF" stroke-width="6"'
-  }
-  const parts = []
-  if (counts.working) parts.push(`작업 ${counts.working}`)
-  if (counts.attention) parts.push(`확인 ${counts.attention}`)
-  const foot = parts.join(' · ')
-  if (!connected) {
-    const inner = `<g opacity="0.45">${text(72, 44, 26, COLORS.text, truncate(label, 7))}${text(72, 84, 24, COLORS.subtext, STATE_TEXT[state])}</g>${text(72, 124, 20, COLORS.text, '연결 끊김')}`
-    return frame(COLORS.offline, inner)
-  }
-  const inner = `${text(72, 44, 26, COLORS.text, truncate(label, 7))}${text(72, 88, 30, COLORS.text, STATE_TEXT[state])}${foot ? text(72, 126, 18, COLORS.subtext, foot) : ''}`
-  return frame(fill, inner, border)
-}
-
-/** The three text lines of a usage key for one normalized window, its colour band and stale flag. */
-export function usageLines(usage, mode, now) {
-  const showUsed = mode === 'used'
-  if (!usage || usage.state === 'none') return { big: '--', sub: '', foot: '값 없음', stale: false, pct: null, band: 'neutral' }
-  if (usage.state === 'reset') return { big: '리셋됨', sub: '', foot: '갱신 대기', stale: false, pct: null, band: 'neutral' }
-  const pct = showUsed ? usage.used_pct : usage.remaining_pct
-  const big = `${pct}%`
-  const sub = showUsed ? '사용' : '남음'
-  const band = usageBand(usage.remaining_pct)
-  if (usage.state === 'stale') return { big, sub, foot: formatAge(now - usage.captured_at) || '오래됨', stale: true, pct: usage.remaining_pct, band }
-  return { big, sub, foot: formatDuration(usage.resets_at - now), stale: false, pct: usage.remaining_pct, band }
-}
-
-/**
- * Stale values keep their colours and full contrast (Phase 1 feedback 1); only a dashed inner border and
- * the age footer ("31분 전") tell them apart, so toggling 5h <-> 7d never makes a key suddenly dark.
- * @param {{provider: 'claude'|'codex'|'gemini', window: '5h'|'7d', mode: 'remaining'|'used', usage: object | null, now: number}} p
- */
-export function renderUsageKey({ provider, window, mode, usage, now }) {
-  const l = usageLines(usage, mode, now)
-  const { bg, fg } = USAGE_BANDS[l.band]
-  const title = `${PROVIDER[provider] ?? provider} ${window}`
-  const value = `${text(72, 78, l.big.length > 4 ? 30 : 40, fg, l.big)}${l.sub ? text(72, 99, 16, fg, l.sub) : ''}`
-  let bar = ''
-  if (l.pct !== null) {
-    const w = Math.round((116 * l.pct) / 100)
-    bar = `<rect x="14" y="106" width="116" height="10" rx="5" fill="${fg}" fill-opacity="0.3"/><rect x="14" y="106" width="${w}" height="10" rx="5" fill="${fg}"/>`
-  }
-  const marker = l.stale ? `<rect x="5" y="5" width="134" height="134" rx="12" fill="none" stroke="${fg}" stroke-width="3" stroke-dasharray="9 6"/>` : ''
-  const inner = `${marker}${text(72, 30, 20, fg, title)}${value}${bar}${text(72, 136, 16, fg, l.foot)}`
-  return frame(bg, inner)
 }

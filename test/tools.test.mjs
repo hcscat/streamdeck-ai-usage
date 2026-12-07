@@ -1,6 +1,6 @@
-// TC-T01..T11: Part B tooling, exercised only against throw-away folders under .tmp/ (never the real
+// TC-T01..T07, T09..T11: Part B tooling, exercised only against throw-away folders under .tmp/ (never the real
 // %USERPROFILE%\.claude or %LOCALAPPDATA%): atomic apply/rollback of the statusline patch, explicit deck
-// folder initialisation with a user-only DACL, sdpi-components vendoring and the bridge copy sync.
+// folder initialisation with a user-only DACL, and sdpi-components vendoring.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -65,21 +65,21 @@ test('TC-T12 a planned record cannot undo a later successful install', { skip: !
   }
 })
 
-test('TC-T13 an existing snapshot with a foreign write ACE is preserved and blocks apply', { skip: !win }, () => {
+test('TC-T13 an existing usage mirror with a foreign write ACE is preserved and blocks apply', { skip: !win }, () => {
   const dir = tempDir('child-acl-')
   try {
     const deck = path.join(dir, 'AIStatusDeck')
     fs.mkdirSync(deck)
-    const state = path.join(deck, 'state.json')
-    fs.writeFileSync(state, '{}')
-    const acl = spawnSync('icacls.exe', [state, '/grant', '*S-1-1-0:(W)'], { encoding: 'utf8', windowsHide: true })
+    const mirror = path.join(deck, 'claude-usage.json')
+    fs.writeFileSync(mirror, '{}')
+    const acl = spawnSync('icacls.exe', [mirror, '/grant', '*S-1-1-0:(W)'], { encoding: 'utf8', windowsHide: true })
     assert.equal(acl.status, 0)
-    const originalAcl = spawnSync('icacls.exe', [state], { encoding: 'utf8', windowsHide: true }).stdout
+    const originalAcl = spawnSync('icacls.exe', [mirror], { encoding: 'utf8', windowsHide: true }).stdout
     const init = PS('init-deck-dir.ps1', ['-Path', deck, '-RecordDir', dir, '-Apply'])
     assert.equal(init.status, 35)
     assert.equal(init.result.code, 'foreign_writer_child')
-    assert.equal(fs.readFileSync(state, 'utf8'), '{}')
-    assert.equal(spawnSync('icacls.exe', [state], { encoding: 'utf8', windowsHide: true }).stdout, originalAcl)
+    assert.equal(fs.readFileSync(mirror, 'utf8'), '{}')
+    assert.equal(spawnSync('icacls.exe', [mirror], { encoding: 'utf8', windowsHide: true }).stdout, originalAcl)
   } finally {
     rmrf(dir)
   }
@@ -366,24 +366,6 @@ test('TC-T07 rollup config bundles CommonJS deps, resolves for node, and emits b
   }
 })
 
-test('TC-T08 bridge copy sync: --check fails on drift, write mode restores the copy', () => {
-  const dir = tempDir('sync-')
-  try {
-    const core = path.join(dir, 'core.mjs')
-    const bridge = path.join(dir, 'bridge.mjs')
-    fs.writeFileSync(core, '// Single source: core/atomic-file.mjs\nexport const A = 1\n')
-    fs.writeFileSync(bridge, 'export const A = 2\n')
-    const tool = path.join(ROOT, 'tools', 'sync-bridge-copy.mjs')
-    const run = (...a) => spawnSync(process.execPath, [tool, '--core', core, '--bridge', bridge, ...a], { encoding: 'utf8' })
-    assert.equal(run('--check').status, 1)
-    assert.equal(run().status, 0)
-    assert.equal(run('--check').status, 0)
-    assert.equal(fs.readFileSync(bridge, 'utf8'), fs.readFileSync(core, 'utf8'))
-  } finally {
-    rmrf(dir)
-  }
-})
-
 test('TC-T09 deck folder init keeps existing files, backs up the old ACL, and rolls back only what it changed', { skip: !win }, () => {
   const dir = tempDir('init-')
   try {
@@ -410,7 +392,7 @@ test('TC-T09 deck folder init keeps existing files, backs up the old ACL, and ro
     const c = PS('init-deck-dir.ps1', ['-Path', fresh, '-Apply', '-RecordDir', dir])
     assert.equal(c.status, 0, c.stdout + c.stderr)
     assert.equal(c.result.created, true)
-    fs.writeFileSync(path.join(fresh, 'state.json'), '{}')
+    fs.writeFileSync(path.join(fresh, 'claude-usage.json'), '{}')
     fs.writeFileSync(path.join(fresh, 'note-from-person.txt'), 'x')
     const refuse = PS('init-deck-dir.ps1', ['-Rollback', '-RecordFile', c.result.record])
     assert.equal(refuse.status, 36, 'a foreign file inside: the folder is kept')
@@ -420,6 +402,30 @@ test('TC-T09 deck folder init keeps existing files, backs up the old ACL, and ro
     assert.equal(rm.status, 0, rm.stdout + rm.stderr)
     assert.equal(rm.result.removed, true)
     assert.equal(fs.existsSync(fresh), false)
+  } finally {
+    rmrf(dir)
+  }
+})
+
+test('TC-T09A deck rollback preserves files from the former project status feature', { skip: !win }, () => {
+  const dir = tempDir('usage-rollback-')
+  try {
+    const deck = path.join(dir, 'AIStatusDeck')
+    const applied = PS('init-deck-dir.ps1', ['-Path', deck, '-Apply', '-RecordDir', dir])
+    assert.equal(applied.status, 0)
+    assert.equal(applied.result.created, true)
+    const rollback = () => PS('init-deck-dir.ps1', ['-Rollback', '-RecordFile', applied.result.record])
+    fs.writeFileSync(path.join(deck, 'claude-usage.json'), '{}')
+    fs.writeFileSync(path.join(deck, '.claude-usage.json.123.abc.tmp'), '{}')
+    for (const name of ['state.json', '.state.json.123.abc.tmp']) {
+      const existing = path.join(deck, name)
+      fs.writeFileSync(existing, '{}')
+      assert.equal(rollback().status, 36, name)
+      assert.equal(fs.readFileSync(existing, 'utf8'), '{}')
+      fs.unlinkSync(existing)
+    }
+    assert.equal(rollback().status, 0)
+    assert.equal(fs.existsSync(deck), false)
   } finally {
     rmrf(dir)
   }

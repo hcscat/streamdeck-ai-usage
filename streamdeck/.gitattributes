@@ -1,0 +1,3 @@
+# sdpi-components.js is pinned by byte size and hash (vendor.lock.json); keep it out of EOL conversion.
+# Kept outside the plugin folder so `streamdeck pack` never ships it.
+local.ai-status-deck.sdPlugin/ui/sdpi-components.js -text

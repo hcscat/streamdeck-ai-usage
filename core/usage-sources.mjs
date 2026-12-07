@@ -2,6 +2,8 @@
 // a provider that throws, finds a junction, an UNC path or a locked file reports its own error code
 // and "no value"; the other providers are read as usual. With a cache (core/usage-cache.mjs) a
 // transient failure keeps the last valid value per window. Providers may be async (Codex is).
+// createUsageRefresher is what the plugin uses: one shared operation per provider (periodic refresh and
+// key presses join the read in flight), each operation applied to the cache exactly once.
 import { readApprovedClaudeUsage } from './claude.mjs'
 import { readCodexUsage } from './codex.mjs'
 import { readApprovedAgyUsage } from './agy.mjs'
@@ -54,4 +56,60 @@ export async function readAllUsage({
   }
   await Promise.allSettled(PROVIDER_NAMES.filter((name) => !only || only.has(name)).map(run))
   return out
+}
+
+/**
+ * Shared per-provider refresh. Calls for a provider while its operation runs get the same promise
+ * (one read, one cache update). A provider read that outlives `timeoutMs` yields a 'timeout' result
+ * (held values stay) and no second read of that provider starts until the first one settles.
+ * @param {{env?: object, cache: ReturnType<import('./usage-cache.mjs').createUsageCache>, providers?: Partial<typeof PROVIDERS>,
+ *   codexCache?: Map<string, unknown>, timeoutMs?: number, now?: () => number, onResult?: (name: string, result: any) => void}} opts
+ */
+export function createUsageRefresher({ env = process.env, cache, providers = {}, codexCache, timeoutMs = 2000, now = Date.now, onResult } = {}) {
+  const ops = new Map()
+  const raw = new Map()
+  const failed = (name, error) => ({ provider: name, error, raws: { '5h': null, '7d': null } })
+
+  async function readOnce(name) {
+    if (raw.has(name)) return failed(name, 'timeout')
+    const read = providers[name] ?? PROVIDERS[name]
+    if (typeof read !== 'function') return failed(name, 'unknown_provider')
+    const work = Promise.resolve().then(() => read(env, now(), { codexCache }))
+    raw.set(name, work)
+    const forget = () => { if (raw.get(name) === work) raw.delete(name) }
+    void work.then(forget, forget)
+    let timer
+    try {
+      const expiry = new Promise((resolve) => { timer = setTimeout(() => resolve(failed(name, 'timeout')), timeoutMs) })
+      const result = await Promise.race([work, expiry])
+      return result && typeof result === 'object' ? result : failed(name, 'exception')
+    } catch {
+      return failed(name, 'exception')
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  return {
+    /** @returns {Promise<{provider: string, error?: string, windows: object}>} */
+    refresh(name) {
+      if (!PROVIDER_NAMES.includes(name)) return Promise.resolve(cache.apply(name, failed(name, 'unknown_provider'), now()))
+      const running = ops.get(name)
+      if (running) return running
+      const op = (async () => {
+        const result = await readOnce(name)
+        const applied = cache.apply(name, result, now())
+        try {
+          onResult?.(name, applied)
+        } catch {
+          // a listener error never breaks the refresh
+        }
+        return applied
+      })().finally(() => {
+        if (ops.get(name) === op) ops.delete(name)
+      })
+      ops.set(name, op)
+      return op
+    }
+  }
 }

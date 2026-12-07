@@ -1,29 +1,87 @@
 <!doctype html>
-<html lang="ko">
+<html lang="en">
 <head>
   <meta charset="utf-8" />
-  <!-- sdpi-components v4 is bundled locally at build time (Part B). Nothing is loaded from the network. -->
+  <!-- sdpi-components v4 is vendored (pinned by hash) and usage.js is local. Nothing is loaded from the network. -->
   <script src="sdpi-components.js"></script>
+  <script src="usage.js"></script>
+  <style>
+    .bands { display: grid; grid-template-columns: auto 64px 64px 64px; gap: 4px 6px; align-items: center; font-size: 9pt; color: #d0d0d0; }
+    .bands input { width: 56px; background: #3d3d3d; color: #ffffff; border: 1px solid #5a5a5a; border-radius: 3px; padding: 2px 4px; }
+    .bands .head { color: #a0a0a0; }
+    #applyBands { margin-top: 6px; background: #3d3d3d; color: #ffffff; border: 1px solid #5a5a5a; border-radius: 3px; padding: 3px 10px; }
+    #bandPreview { margin-top: 6px; font-size: 8pt; color: #d0d0d0; }
+    #bandPreview .row { display: flex; gap: 1px; margin: 2px 0 6px; }
+    #bandPreview .cell { flex: 1; height: 12px; border-radius: 2px; box-sizing: border-box; }
+    #bandPreview .blink { outline: 2px solid #ffffff; outline-offset: -2px; }
+    .help { font-size: 8pt; color: #b0b0b0; line-height: 1.4; }
+    .help code { color: #ffffff; background: #1e1e1e; padding: 0 3px; border-radius: 2px; }
+  </style>
 </head>
 <body>
   <sdpi-item label="AI">
     <sdpi-select setting="provider" default="claude">
-      <option value="claude">Claude Code</option>
-      <option value="codex">Codex</option>
-      <option value="gemini">Gemini (Antigravity)</option>
+      <option value="claude">Claude</option>
+      <option value="codex">ChatGPT</option>
+      <option value="gemini">Gemini</option>
     </sdpi-select>
   </sdpi-item>
-  <sdpi-item label="창">
+  <sdpi-item label="Window">
     <sdpi-select setting="window" default="5h">
-      <option value="5h">5시간</option>
-      <option value="7d">7일</option>
+      <option value="5h">5H</option>
+      <option value="7d">7D</option>
     </sdpi-select>
   </sdpi-item>
-  <sdpi-item label="표시">
+  <sdpi-item label="Ring shows">
     <sdpi-select setting="mode" default="remaining">
-      <option value="remaining">잔여량 %</option>
-      <option value="used">사용량 %</option>
+      <option value="remaining">Remaining %</option>
+      <option value="used">Used %</option>
     </sdpi-select>
+  </sdpi-item>
+  <sdpi-item label="Background">
+    <sdpi-select setting="bgStyle" default="e1">
+      <option value="e1">Dark Brand (E1)</option>
+      <option value="e2">Vivid Brand (E2)</option>
+    </sdpi-select>
+  </sdpi-item>
+  <sdpi-item label="Traffic bg (E3)">
+    <sdpi-select setting="trafficBg" default="false">
+      <option value="false">Off</option>
+      <option value="true">On</option>
+    </sdpi-select>
+  </sdpi-item>
+  <sdpi-item label="Blink">
+    <sdpi-select setting="blinkEnabled" default="true">
+      <option value="true">On</option>
+      <option value="false">Off</option>
+    </sdpi-select>
+  </sdpi-item>
+  <sdpi-item label="Colours">
+    <div>
+      <div class="bands">
+        <span class="head">Mode</span><span class="head">Green</span><span class="head">Red</span><span class="head">Blink</span>
+        <span>Remaining</span>
+        <input id="remSafe" type="number" min="1" max="99" step="1" title="Green when remaining % is at least this" />
+        <input id="remDanger" type="number" min="1" max="99" step="1" title="Red when remaining % is below this" />
+        <input id="remBlinkAt" type="number" min="1" max="99" step="1" title="Blink once when remaining % reaches this or less" />
+        <span>Used</span>
+        <input id="usedSafe" type="number" min="1" max="99" step="1" title="Green when used % is at most this" />
+        <input id="usedDanger" type="number" min="1" max="99" step="1" title="Red when used % is above this" />
+        <input id="usedBlinkAt" type="number" min="1" max="99" step="1" title="Blink once when used % reaches this or more" />
+      </div>
+      <button id="applyBands" type="button">Apply</button>
+      <div id="bandPreview"></div>
+    </div>
+  </sdpi-item>
+  <sdpi-item label="Sources">
+    <div class="help">
+      Reads local files only (zero network).<br />
+      ChatGPT: local Codex session snapshot (<code>%USERPROFILE%\.codex</code>).<br />
+      Gemini: <code>local.agy-usage</code> local quota snapshot.<br />
+      Claude: the bundled <code>statusLine</code> one-liner (new setup) or the existing statusLine patch (advanced).<br />
+      Press the key to re-check the local file now.<br />
+      Brand icons identify the subscription only; not affiliated with Anthropic, OpenAI or Google.
+    </div>
   </sdpi-item>
 </body>
 </html>

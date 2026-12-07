@@ -1,22 +1,21 @@
-// TC-Z01..Z27, X15..X19: zero-config default roots (no AI_STATUS_DECK_LOCAL_ROOTS), fail-closed explicit
-// configuration, the bridge's single-folder creation (ensureTrustedDir), the process-free fixed-drive gate,
-// the single deck location and the zero-config Claude mirror. Temp folders under %TEMP% only (helpers);
-// the real %LOCALAPPDATA% and %USERPROFILE% are only read by the read-only LIVE cases (Z17, Z20).
+// TC-Z01..Z07, Z09..Z19, Z21..Z23, Z25..Z28, Z30, X15..X19: zero-config default roots (no
+// AI_STATUS_DECK_LOCAL_ROOTS), fail-closed explicit configuration, the plugin's single-folder creation
+// (ensureTrustedDir), the process-free fixed-drive gate, the single deck location and the zero-config Claude
+// mirror. Temp folders under %TEMP% only (helpers); the real %LOCALAPPDATA% and %USERPROFILE% are only read
+// by the read-only LIVE case (Z17).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import * as af from '../core/atomic-file.mjs'
-import { deckLocation, readDeckState, STATE_FILE, STATE_SCHEMA, STATE_MAX_BYTES } from '../core/state.mjs'
+import { deckLocation } from '../core/deck-dir.mjs'
 import { defaultCodexLocation } from '../core/codex.mjs'
 import { agyLocation } from '../core/agy.mjs'
-import { claudeLocation, CLAUDE_MIRROR_FILE } from '../core/claude.mjs'
+import { claudeLocation, readClaudeUsage, CLAUDE_MIRROR_FILE } from '../core/claude.mjs'
 import { readAllUsage } from '../core/usage-sources.mjs'
-import { ROOT, tempDir, rmrf, spyFs, until, fixtureVolumePath, MIN, HOUR, DAY, assertNoPathValues } from './helpers.mjs'
+import { ROOT, tempDir, rmrf, spyFs, fixtureVolumePath, MIN, HOUR, DAY, assertNoPathValues } from './helpers.mjs'
 import { spawnSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
-import * as bridgeAf from '../bridge/src/atomic-file.mjs'
-import { deckDir as bridgeDeckDir } from '../bridge/src/worker.mjs'
 import * as patchMod from '../integrations/claude-statusline/patch.mjs'
 
 const win = process.platform === 'win32'
@@ -149,24 +148,24 @@ test('TC-Z06 a default deck root that is (or sits below) a junction is refused a
   try {
     const real = path.join(dir, 'real')
     fs.mkdirSync(path.join(real, 'AIStatusDeck'), { recursive: true })
-    fs.writeFileSync(path.join(real, 'AIStatusDeck', STATE_FILE), JSON.stringify({ ...STATE_SCHEMA, heartbeat_at: new Date().toISOString(), projects: [] }))
+    fs.writeFileSync(path.join(real, 'AIStatusDeck', CLAUDE_MIRROR_FILE), '{}')
     const local = path.join(dir, 'Local')
     fs.mkdirSync(local)
     if (!junction(path.join(real, 'AIStatusDeck'), path.join(local, 'AIStatusDeck'), t)) return
     const env1 = { LOCALAPPDATA: local }
     const d1 = deckLocation(env1)
     assert.ok(d1.dir, 'default root derived')
-    assert.equal(readDeckState(path.join(d1.dir, STATE_FILE), Date.now(), { root: d1.root }).reason, 'reparse_point', 'deck folder is a junction')
+    assert.equal(readClaudeUsage(path.join(d1.dir, CLAUDE_MIRROR_FILE), Date.now(), { root: d1.root }).error, 'reparse_point', 'deck folder is a junction')
     const env2 = { LOCALAPPDATA: path.join(dir, 'LocalLink') }
     if (!junction(real, env2.LOCALAPPDATA, t)) return
     const d2 = deckLocation(env2)
-    assert.equal(readDeckState(path.join(d2.dir, STATE_FILE), Date.now(), { root: d2.root }).reason, 'reparse_point', 'LOCALAPPDATA itself is a junction')
+    assert.equal(readClaudeUsage(path.join(d2.dir, CLAUDE_MIRROR_FILE), Date.now(), { root: d2.root }).error, 'reparse_point', 'LOCALAPPDATA itself is a junction')
   } finally {
     rmrf(dir)
   }
 })
 
-test('TC-Z07 zero-config end to end: state.json and all three usage sources are read from the default roots', { skip: !win }, async () => {
+test('TC-Z07 zero-config end to end: all three usage sources are read from the default roots', { skip: !win }, async () => {
   const dir = tempDir('zc-')
   try {
     const now = Date.now()
@@ -175,7 +174,6 @@ test('TC-Z07 zero-config end to end: state.json and all three usage sources are 
     const up = path.join(dir, 'profile')
     const deck = path.join(local, 'AIStatusDeck')
     fs.mkdirSync(deck, { recursive: true })
-    fs.writeFileSync(path.join(deck, STATE_FILE), JSON.stringify({ ...STATE_SCHEMA, heartbeat_at: new Date(now - 1000).toISOString(), projects: [] }))
     fs.writeFileSync(
       path.join(deck, CLAUDE_MIRROR_FILE),
       JSON.stringify({ schema: 1, source: 'claude-statusline', written_at: iso, windows: { '5h': { used_pct: 10, resets_at: sec(now + HOUR), captured_at: iso }, '7d': { used_pct: 20, resets_at: sec(now + DAY), captured_at: iso } } })
@@ -199,8 +197,6 @@ test('TC-Z07 zero-config end to end: state.json and all three usage sources are 
     const env = { LOCALAPPDATA: local, USERPROFILE: up }
     const loc = deckLocation(env)
     assert.equal(loc.dir, deck)
-    const st = readDeckState(path.join(loc.dir, STATE_FILE), now, { root: loc.root })
-    assert.equal(st.connected, true, st.reason)
     const all = await readAllUsage({ env, now })
     for (const p of ['claude', 'codex', 'gemini']) {
       assert.equal(all[p].error, undefined, `${p}: ${all[p].error}`)
@@ -213,36 +209,7 @@ test('TC-Z07 zero-config end to end: state.json and all three usage sources are 
   }
 })
 
-test('TC-Z08 watchJson(localOnly) accepts the zero-config deck root and still refuses unapproved drive paths without I/O', { skip: !win }, async () => {
-  const dir = tempDir('zc-')
-  const seen = []
-  let w = null
-  try {
-    const local = path.join(dir, 'Local')
-    const deck = path.join(local, 'AIStatusDeck')
-    fs.mkdirSync(deck, { recursive: true })
-    fs.writeFileSync(path.join(deck, STATE_FILE), JSON.stringify({ ...STATE_SCHEMA, heartbeat_at: new Date().toISOString(), projects: [] }))
-    const env = { LOCALAPPDATA: local }
-    const loc = deckLocation(env)
-    w = af.watchJson(path.join(loc.dir, STATE_FILE), (r) => seen.push(r), { localOnly: true, env, pollMs: 50, readOptions: { ...STATE_SCHEMA, maxBytes: STATE_MAX_BYTES, root: loc.root } })
-    assert.ok(await until(() => seen.length > 0, 2000))
-    assert.equal(seen[0].ok, true, seen[0].code)
-    w.close()
-    w = null
-    const other = []
-    const spy = spyFs()
-    const w2 = af.watchJson(path.join(dir, 'Other', STATE_FILE), (r) => other.push(r), { localOnly: true, env, fs: spy, pollMs: 10 })
-    await new Promise((r) => setTimeout(r, 30))
-    w2.close()
-    assert.deepEqual(other.map((r) => r.code), ['unapproved_root'])
-    assert.deepEqual(spy.calls, [])
-  } finally {
-    w?.close()
-    rmrf(dir)
-  }
-})
-
-// ---------- ensureTrustedDir (bridge folder creation) ----------
+// ---------- ensureTrustedDir (the plugin creates the deck folder for a Claude key) ----------
 
 test('TC-Z09 ensureTrustedDir creates only the last folder (single non-recursive mkdir) and is a no-op when it exists', () => {
   assert.ok(has('ensureTrustedDir'), 'ensureTrustedDir exported')
@@ -368,7 +335,7 @@ test('TC-Z15 UNC and relative targets are refused before any I/O', { skip: !win 
 
 // ---------- parity and static checks ----------
 
-test('TC-Z16 default segments match init-deck-dir.ps1; no recursive folder creation in core/ or bridge/src/; worker uses ensureTrustedDir', () => {
+test('TC-Z16 default segments match init-deck-dir.ps1; no recursive folder creation in core/ or streamdeck/src/; the deck guard uses ensureTrustedDir', () => {
   const ps = fs.readFileSync(path.join(ROOT, 'tools', 'init-deck-dir.ps1'), 'utf8')
   assert.match(ps, /Join-Path \$env:LOCALAPPDATA 'AIStatusDeck'/)
   assert.match(ps, /Join-Path \$env:USERPROFILE '\.claude'/)
@@ -381,14 +348,14 @@ test('TC-Z16 default segments match init-deck-dir.ps1; no recursive folder creat
     codex: ['USERPROFILE', '.codex'],
     gemini: ['USERPROFILE', '.gemini', 'antigravity-cli', 'quota-mirror']
   })
-  for (const d of ['core', path.join('bridge', 'src')]) {
+  for (const d of ['core', path.join('streamdeck', 'src')]) {
     for (const f of fs.readdirSync(path.join(ROOT, d)).filter((n) => /\.(mjs|ts)$/.test(n) && !/\.test\./.test(n))) {
       const src = fs.readFileSync(path.join(ROOT, d, f), 'utf8')
       assert.ok(!/mkdirSync\([^)]*recursive/.test(src) && !/recursive:\s*true/.test(src), `${d}/${f}: no recursive folder creation`)
     }
   }
-  const worker = fs.readFileSync(path.join(ROOT, 'bridge', 'src', 'worker.mjs'), 'utf8')
-  assert.match(worker, /ensureTrustedDir\(/)
+  assert.match(fs.readFileSync(path.join(ROOT, 'core', 'deck-dir.mjs'), 'utf8'), /ensureTrustedDir/)
+  assert.match(fs.readFileSync(path.join(ROOT, 'streamdeck', 'src', 'plugin.ts'), 'utf8'), /createDeckDirGuard\(/)
 })
 
 test('TC-Z17 LIVE (read-only): default roots from the real LOCALAPPDATA/USERPROFILE, codes only, nothing created', { skip: !win }, async (t) => {
@@ -397,7 +364,7 @@ test('TC-Z17 LIVE (read-only): default roots from the real LOCALAPPDATA/USERPROF
   const roots = Object.fromEntries(ROLES.map((r) => [r, root(r, env)]))
   if (!roots.deck) return t.skip('no default roots (implementation missing)')
   const existed = Object.fromEntries(ROLES.map((r) => [r, fs.existsSync(roots[r])]))
-  const deckState = path.join(roots.deck, STATE_FILE)
+  const deckState = path.join(roots.deck, CLAUDE_MIRROR_FILE)
   const before = fs.existsSync(deckState) ? fs.statSync(deckState).mtimeMs : null
   const codes = Object.fromEntries(ROLES.map((r) => {
     const c = af.checkTrustedPath(roots[r], roots[r])
@@ -407,7 +374,7 @@ test('TC-Z17 LIVE (read-only): default roots from the real LOCALAPPDATA/USERPROF
   const summary = Object.fromEntries(Object.entries(usage).map(([k, v]) => [k, `${v.error ?? 'ok'}:${v.windows['5h'].state}/${v.windows['7d'].state}`]))
   assertNoPathValues(assert, { codes, summary })
   for (const r of ROLES) assert.equal(fs.existsSync(roots[r]), existed[r], `${r}: existence unchanged`)
-  if (before !== null) assert.ok(fs.statSync(deckState).mtimeMs >= before, 'read-only (the live bridge may refresh it)')
+  if (before !== null) assert.ok(fs.statSync(deckState).mtimeMs >= before, 'read-only (the live statusLine may refresh it)')
   t.diagnostic(`live default roots: ${JSON.stringify(codes)} usage: ${JSON.stringify(summary)}`)
 })
 
@@ -417,8 +384,8 @@ test('TC-X15 PHASE1_SETUP.md is zero-config first: two steps, no script/env/rebo
   const md = fs.readFileSync(path.join(ROOT, 'docs', 'PHASE1_SETUP.md'), 'utf8')
   const steps = [...md.matchAll(/^## (\d)\. (.+)$/gm)]
   assert.equal(steps.length, 2, 'two numbered steps')
-  assert.match(steps[0][2], /Orca 브리지/)
-  assert.match(steps[1][2], /Stream Deck 플러그인/)
+  assert.match(steps[0][2], /Stream Deck 플러그인/)
+  assert.match(steps[1][2], /Claude/)
   const intro = md.slice(0, steps[0].index)
   for (const s of ['무설정', '환경변수', '재부팅', '%LOCALAPPDATA%\\AIStatusDeck', '%USERPROFILE%\\.codex', '%USERPROFILE%\\.gemini\\antigravity-cli\\quota-mirror']) assert.ok(intro.includes(s), `intro mentions ${s}`)
   assert.match(intro, /불필요|필요 없/)
@@ -444,43 +411,22 @@ const fn = (name) => {
   return af[name]
 }
 
-/** Orca 1.4.x plugin host allowlist (`ktc` in plugin-host-entry): the only variables a bridge worker gets. */
-const ORCA_HOST_ENV = 'PATH.HOME.USERPROFILE.USER.LOGNAME.USERNAME.LANG.LC_ALL.LC_CTYPE.TZ.TMPDIR.TEMP.TMP.XDG_RUNTIME_DIR.DBUS_SESSION_BUS_ADDRESS.SSH_AUTH_SOCK.SYSTEMROOT.SYSTEMDRIVE.WINDIR.COMSPEC.PATHEXT.PROCESSOR_ARCHITECTURE.NUMBER_OF_PROCESSORS.APPDATA.LOCALAPPDATA.ORCA_USER_DATA_PATH.NODE_EXTRA_CA_CERTS.NODE_USE_SYSTEM_CA.SSL_CERT_FILE.SSL_CERT_DIR'.split('.')
-/** Same reduction as the host: upper-case lookup on Windows, SYSTEMROOT passed as SystemRoot, + two fixed values. */
-function orcaHostEnv(src = process.env) {
-  const upper = new Map(Object.entries(src).filter(([, v]) => typeof v === 'string').map(([k, v]) => [k.toUpperCase(), v]))
-  const out = {}
-  for (const k of ORCA_HOST_ENV) {
-    const v = upper.get(k)
-    if (v !== undefined) out[k === 'SYSTEMROOT' ? 'SystemRoot' : k] = v
-  }
-  out.GIT_TERMINAL_PROMPT = '0'
-  out.ELECTRON_RUN_AS_NODE = '1'
-  return out
-}
-
 test('TC-Z18 drive letters other than the Windows system drive and UNC paths are refused before any I/O, on every entry point', { skip: !win }, async () => {
   assert.equal(OTHER.length, 2)
   for (const L of OTHER) {
     const dir = `${L}:\\data\\AIStatusDeck`
-    const file = `${dir}\\state.json`
+    const file = `${dir}\\claude-usage.json`
     const expect = { ok: false, code: 'drive_not_fixed' }
     const spy = spyFs()
     assert.deepEqual(af.checkTrustedPath(file, dir, spy), expect, 'checkTrustedPath')
     assert.deepEqual(await af.checkTrustedPathAsync(file, dir, spy), expect, 'checkTrustedPathAsync')
     assert.deepEqual(af.openVerified(file, dir, { fs: spy }), expect, 'openVerified')
     assert.deepEqual(af.readJsonSafe(file, { root: dir, fs: spy }), expect, 'readJsonSafe')
-    assert.deepEqual(af.writeJsonAtomic(file, { a: 1 }, { root: dir, fs: spy }), expect, 'writeJsonAtomic')
     assert.deepEqual(af.ensureTrustedDir(dir, spy, { env: { ...process.env, LOCALAPPDATA: `${L}:\\data` } }), expect, 'ensureTrustedDir')
-    const seen = []
-    const w = af.watchJson(file, (r) => seen.push(r), { fs: spy, pollMs: 10, debounceMs: 1 })
-    await new Promise((r) => setTimeout(r, 40))
-    w.close()
-    assert.deepEqual([...new Set(seen.map((r) => r.code))], ['drive_not_fixed'], 'watchJson reports the code')
-    assert.deepEqual(spy.calls, [], `${L}: no file-system call at all (no lstat, realpath, mkdir or watch)`)
+    assert.deepEqual(spy.calls, [], `${L}: no file-system call at all (no lstat, realpath or mkdir)`)
   }
   const unc = spyFs()
-  assert.deepEqual(af.checkTrustedPath('\\\\srv\\share\\d\\state.json', '\\\\srv\\share\\d', unc), { ok: false, code: 'unc_path' })
+  assert.deepEqual(af.checkTrustedPath('\\\\srv\\share\\d\\claude-usage.json', '\\\\srv\\share\\d', unc), { ok: false, code: 'unc_path' })
   assert.deepEqual(unc.calls, [])
 })
 
@@ -512,35 +458,6 @@ test('TC-Z19 systemDrive: SystemDrive/SystemRoot/windir values that exist must a
   assert.deepEqual(spy.calls, [])
 })
 
-test('TC-Z20 Orca host reduced environment: the system drive is known and <LOCALAPPDATA>\\AIStatusDeck is created and written by the bridge code', { skip: !win }, () => {
-  const sd = fn('systemDrive')
-  const live = orcaHostEnv()
-  assert.ok(Object.keys(live).every((k) => [...ORCA_HOST_ENV, 'SystemRoot', 'GIT_TERMINAL_PROMPT', 'ELECTRON_RUN_AS_NODE'].includes(k)), 'only allowlisted names')
-  assert.equal(sd(live), String(process.env.SystemRoot)[0].toUpperCase(), 'system drive from the host-passed variables')
-  // read-only live check of the real LOCALAPPDATA under the reduced environment (nothing created)
-  const deckReal = af.defaultLocalRoot('deck', live)
-  assert.ok(deckReal, 'default deck root derived from the reduced env')
-  const existed = fs.existsSync(deckReal)
-  const parentCheck = af.checkTrustedPath(live.LOCALAPPDATA, live.LOCALAPPDATA, fs, { env: live })
-  assert.equal(parentCheck.ok, true, parentCheck.code)
-  assert.equal(fs.existsSync(deckReal), existed, 'real deck folder existence unchanged')
-  // temp LOCALAPPDATA on the system drive, everything else exactly what the host passes
-  const dir = tempDir('orca-env-')
-  try {
-    const env = { ...live, LOCALAPPDATA: dir }
-    const out = bridgeDeckDir(env)
-    assert.equal(out, path.join(dir, 'AIStatusDeck'))
-    assert.deepEqual(bridgeAf.ensureTrustedDir(out, fs, { env }), { ok: true, created: true })
-    const now = Date.now()
-    assert.deepEqual(bridgeAf.writeJsonAtomic(path.join(out, STATE_FILE), { ...STATE_SCHEMA, heartbeat_at: new Date(now).toISOString(), projects: [] }, { root: out, env }), { ok: true })
-    assert.deepEqual(fs.readdirSync(out), [STATE_FILE])
-    const st = readDeckState(path.join(deckLocation(env).dir, STATE_FILE), now, { root: deckLocation(env).root })
-    assert.equal(st.connected, true, st.reason)
-  } finally {
-    rmrf(dir)
-  }
-})
-
 test('TC-Z21 after the lexical gate the drive root must be on the same volume as SystemRoot (mock), a real system-drive folder passes', { skip: !win }, () => {
   const dir = tempDir('vol-')
   try {
@@ -565,7 +482,7 @@ test('TC-Z21 after the lexical gate the drive root must be on the same volume as
   }
 })
 
-test('TC-Z28 sync, async and bridge checks obtain system volume evidence before touching the target drive', { skip: !win }, async () => {
+test('TC-Z28 sync and async checks obtain system volume evidence before touching the target drive', { skip: !win }, async () => {
   const volume = 'C:\\'
   const sysRoot = path.join(volume, 'Windows')
   const dir = path.join(volume, 'test', 'AIStatusDeck')
@@ -579,7 +496,7 @@ test('TC-Z28 sync, async and bridge checks obtain system volume evidence before 
     realpathSync: { native: (p) => p },
     promises: { lstat: async (p) => stat(p), realpath: async (p) => p }
   }
-  for (const check of [af.checkTrustedPath, af.checkTrustedPathAsync, bridgeAf.checkTrustedPath, bridgeAf.checkTrustedPathAsync]) {
+  for (const check of [af.checkTrustedPath, af.checkTrustedPathAsync]) {
     calls.length = 0
     assert.deepEqual(await check(dir, dir, fake, { env: { SystemDrive: 'C:', SystemRoot: '', windir: '' } }), { ok: false, code: 'system_drive_unknown' })
     assert.deepEqual(calls, [])
@@ -643,72 +560,7 @@ test('TC-Z23 a new folder on another volume than its parent (mock) is refused: c
   }
 })
 
-test('TC-Z24 writeJsonAtomic re-checks the folder identity right before rename and the temp file volume on its handle', () => {
-  const dir = tempDir('swap-')
-  try {
-    const file = path.join(dir, 'state.json')
-    fs.writeFileSync(file, '{"old":true}')
-    const norm = (p) => path.resolve(String(p)).toLowerCase()
-    let dirIds = 0
-    const swapped = {
-      ...fs,
-      lstatSync: (p, o) => {
-        const st = fs.lstatSync(p, o)
-        if (o?.bigint && norm(p) === norm(dir) && ++dirIds >= 2) return Object.assign(Object.create(Object.getPrototypeOf(st)), st, { ino: st.ino + 1n })
-        return st
-      }
-    }
-    assert.deepEqual(af.writeJsonAtomic(file, { v: 1 }, { root: dir, fs: swapped }), { ok: false, code: 'changed' })
-    assert.ok(dirIds >= 2, 'folder identity read twice (check, then right before rename)')
-    assert.deepEqual(fs.readdirSync(dir), ['state.json'], 'temp file removed')
-    assert.equal(fs.readFileSync(file, 'utf8'), '{"old":true}')
-    const otherVolume = {
-      ...fs,
-      fstatSync: (fd, o) => {
-        const st = fs.fstatSync(fd, o)
-        if (!o?.bigint) return st
-        return Object.assign(Object.create(Object.getPrototypeOf(st)), st, { dev: st.dev + 1n })
-      }
-    }
-    assert.deepEqual(af.writeJsonAtomic(file, { v: 2 }, { root: dir, fs: otherVolume }), { ok: false, code: 'outside_root' })
-    assert.deepEqual(fs.readdirSync(dir), ['state.json'])
-    assert.equal(fs.readFileSync(file, 'utf8'), '{"old":true}')
-    assert.deepEqual(af.writeJsonAtomic(file, { v: 3 }, { root: dir }), { ok: true }, 'the real file system passes')
-  } finally {
-    rmrf(dir)
-  }
-})
-
-test('TC-Z29 EPERM followed by a changed folder ID stops before the second rename and removes the temp file', () => {
-  const dir = tempDir('retry-dir-')
-  try {
-    const file = path.join(dir, 'state.json')
-    fs.writeFileSync(file, '{"old":true}')
-    for (const key of ['ino', 'dev']) {
-      let attempts = 0
-      const swapped = {
-        ...fs,
-        lstatSync(p, opts) {
-          const st = fs.lstatSync(p, opts)
-          if (!attempts || !opts?.bigint || p !== dir) return st
-          return Object.assign(st, { [key]: st[key] + 1n })
-        },
-        renameSync(from, to) {
-          if (++attempts === 1) throw Object.assign(new Error('busy'), { code: 'EPERM' })
-          return fs.renameSync(from, to)
-        }
-      }
-      assert.deepEqual(af.writeJsonAtomic(file, { next: true }, { fs: swapped, retryDelayMs: 0 }), { ok: false, code: 'changed' }, key)
-      assert.equal(attempts, 1)
-      assert.deepEqual(fs.readdirSync(dir), ['state.json'])
-      assert.equal(fs.readFileSync(file, 'utf8'), '{"old":true}')
-    }
-  } finally {
-    rmrf(dir)
-  }
-})
-
-test('TC-Z25 core, bridge and deck readers accept a GUID alias of the default directory and reject another GUID with the same suffix', { skip: !win }, () => {
+test('TC-Z25 core and deck readers accept a GUID alias of the default directory and reject another GUID with the same suffix', { skip: !win }, () => {
   const local = tempDir('deck-identity-')
   try {
     const base = envFor(local)
@@ -725,13 +577,11 @@ test('TC-Z25 core, bridge and deck readers accept a GUID alias of the default di
       ['same suffix on another GUID', { ...base, AI_STATUS_DECK_LOCAL_ROOTS: cfg(otherGuid) }, null, 'deck_not_default'],
       ['custom deck', { ...base, AI_STATUS_DECK_LOCAL_ROOTS: cfg(custom) }, null, 'deck_not_default'],
       ['unsafe local', { ...base, LOCALAPPDATA: '\\\\srv\\share', AI_STATUS_DECK_LOCAL_ROOTS: cfg(custom) }, null, 'deck_not_default'],
-      ['isolated', { AI_STATUS_DECK_LOCAL_ROOTS: cfg(custom) }, custom, null],
+      ['no LOCALAPPDATA', { AI_STATUS_DECK_LOCAL_ROOTS: cfg(custom) }, null, 'deck_not_default'],
       ['broken', { ...base, AI_STATUS_DECK_LOCAL_ROOTS: '{x' }, null, null]
     ]
     for (const [name, env, want, code] of cases) {
       assert.equal(af.approvedLocalRoot('deck', env), want, name + ': core')
-      assert.equal(bridgeAf.approvedLocalRoot('deck', env), want, name + ': bridge copy')
-      assert.equal(bridgeDeckDir(env), want, name + ': bridge deckDir')
       assert.equal(deckLocation(env).dir, want, name + ': Stream Deck deckLocation')
       const { file } = claudeLocation(env)
       assert.equal(file === null ? null : path.dirname(file), want, name + ': Claude reader')
@@ -861,7 +711,7 @@ test('TC-Z27 zero-config Claude mirror: the patched statusLine writes claude-usa
 const doc = (...p) => fs.readFileSync(path.join(ROOT, ...p), 'utf8')
 
 test('TC-X16 the security boundary is stated: no child process, no network, default profile ACL trusted, init-deck-dir.ps1 optional', () => {
-  for (const f of [['docs', 'PHASE1_SETUP.md'], ['docs', 'PLAN.md'], ['docs', 'specs', 'phase1', 'VERIFICATION.md']]) {
+  for (const f of [['docs', 'PHASE1_SETUP.md'], ['docs', 'PLAN.md'], ['docs', 'specs', 'usage-only', 'VERIFICATION.md']]) {
     const t = doc(...f)
     const name = f.at(-1)
     assert.match(t, /외부 프로세스\(`child_process`\) 0건/, `${name}: no child process`)
@@ -879,7 +729,9 @@ test('TC-X17 the Claude mirror scope: a statusLine line in Claude Code settings 
     assert.match(t, /settings\.json/, `${f.at(-1)}: Claude Code settings`)
   }
   const setup = doc('docs', 'PHASE1_SETUP.md')
-  const b = setup.slice(setup.indexOf('## 고급 B'), setup.indexOf('## 고급 C'))
+  const start = setup.indexOf('## 고급 B')
+  const end = setup.indexOf('\n## ', start + 1)
+  const b = start < 0 ? '' : setup.slice(start, end < 0 ? undefined : end)
   assert.ok(b.length > 0)
   assert.ok(!/고급 A를 먼저/.test(b), 'advanced B no longer requires advanced A')
   assert.match(b, /%LOCALAPPDATA%\\AIStatusDeck/)
@@ -887,7 +739,7 @@ test('TC-X17 the Claude mirror scope: a statusLine line in Claude Code settings 
 
 test('TC-X18 end users install the packaged .streamDeckPlugin by double-click; distributors build it with streamdeck pack; link is for developers', () => {
   const t = doc('docs', 'PHASE1_SETUP.md')
-  const step2 = t.slice(t.indexOf('## 2.'), t.indexOf('## 고급'))
+  const step2 = t.slice(t.indexOf('## 1.'), t.indexOf('## 2.'))
   assert.match(step2, /\.streamDeckPlugin/)
   assert.match(step2, /더블클릭/)
   assert.match(step2, /streamdeck pack/)
@@ -897,15 +749,14 @@ test('TC-X18 end users install the packaged .streamDeckPlugin by double-click; d
   assert.ok(user >= 0 && link > user, 'the end-user path comes before the developer link')
 })
 
-test('TC-X19 PLAN.md and step 1 are current: bridge auto-creates the folder (optional ACL hardening); Orca API permissions vs trusted-worker OS access', () => {
+test('TC-X19 PLAN.md and step 1 are current: usage only, the plugin creates the deck folder for a Claude key (optional ACL hardening), no Orca bridge', () => {
   const plan = doc('docs', 'PLAN.md')
   assert.ok(!plan.includes('설치 단계(B-0)에서만 만듭니다'), 'old install-only folder sentence removed')
-  assert.match(plan, /브리지[^\n]*자동[^\n]*생성|자동 생성[^\n]*브리지/)
+  assert.match(plan, /플러그인[^\n]*자동[^\n]*생성|자동 생성[^\n]*플러그인/)
   assert.match(plan, /선택[^\n]*ACL|ACL[^\n]*선택/)
+  assert.ok(!/orca plugin install|state\.json|trusted-worker/.test(plan), 'no bridge leftovers in PLAN.md')
   const t = doc('docs', 'PHASE1_SETUP.md')
   const step1 = t.slice(t.indexOf('## 1.'), t.indexOf('## 2.'))
-  assert.match(step1, /trusted-worker/)
-  assert.match(step1, /workspace:read/)
-  assert.match(step1, /운영체제|OS 권한/)
-  assert.match(step1, /state\.json/)
+  assert.match(step1, /\.streamDeckPlugin/)
+  assert.ok(!/trusted-worker|workspace:read|state\.json/.test(t), 'no bridge leftovers in the setup guide')
 })

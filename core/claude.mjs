@@ -11,7 +11,7 @@
 import path from 'node:path'
 import { readJsonSafe, readJsonSafeAsync } from './atomic-file.mjs'
 import { normalizeWindows, toEpochMs } from './usage.mjs'
-import { deckLocation } from './state.mjs'
+import { deckLocation } from './deck-dir.mjs'
 
 export const CLAUDE_MIRROR_FILE = 'claude-usage.json'
 export const CLAUDE_MIRROR_MAX_BYTES = 16 * 1024

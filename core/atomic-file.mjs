@@ -1,7 +1,4 @@
-// Single source: core/atomic-file.mjs. bridge/src/atomic-file.mjs is a byte-identical copy written by
-// `node tools/sync-bridge-copy.mjs` and checked by TC-S08 (SHA-256). Edit this file, never the copy.
-//
-// Windows-safe JSON snapshot channel with a trusted-root boundary. Node built-ins only.
+// Trusted-root boundary for local usage files (read side) and the deck folder creation. Node built-ins only.
 //
 // Boundary (every reader and writer). No child process and no network: Node built-ins only, so Windows
 // drive types and DACLs cannot be read here. Zero-config trusts the default %LOCALAPPDATA% profile ACL
@@ -9,7 +6,7 @@
 //   1. Lexical, before any I/O: the path must be a local drive path (C:\...). UNC shares, \\?\ and \\.\
 //      device paths, drive-relative and relative paths are refused, so no SMB/DNS traffic can start.
 //      The drive letter must be the Windows system drive (systemDrive: SystemDrive/SystemRoot/windir
-//      values that exist must agree; Orca passes all three), the boot volume, which is a fixed local
+//      values that exist must agree), the boot volume, which is a fixed local
 //      disk. Every other letter (network, mapped, subst, removable, even a fixed D:) is refused here
 //      as drive_not_fixed, before the first lstat/realpath/mkdir/watch. Volume GUID roots (advanced A,
 //      the installer checked DriveType Fixed) are exempt.
@@ -23,31 +20,22 @@
 //   Residual race: a path component swapped between steps 3 and 4 is caught by the identity check for
 //   the file itself; directory swaps rely on the premise in docs/PLAN.md (user-only DACL on every root).
 //
-// Writer: exclusive temp file ('wx') -> write all bytes -> fsync -> close -> rename, retrying rename
-//         on EPERM/EBUSY/EACCES. On failure the temp file this call created is removed and the
-//         previous file is left untouched. The writer never creates folders.
-//         Right before every rename attempt the folder identity (volume + file id) is read again and the temp
-//         file's handle must be on the folder's volume, so a folder swapped after the check is refused.
-// Folder: ensureTrustedDir (bridge only) creates at most the last component, only for the zero-config
-//         deck root <LOCALAPPDATA>\AIStatusDeck or an approved volume GUID root, after its parent passed
-//         the boundary check, and re-checks the new folder (reparse point, same volume as the parent).
+// Folder: ensureTrustedDir (Stream Deck plugin via core/deck-dir.mjs, Claude keys only) creates at most
+//         the last component, only for the zero-config deck root <LOCALAPPDATA>\AIStatusDeck or an
+//         approved volume GUID root, after its parent passed the boundary check, and re-checks the new
+//         folder (reparse point, same volume as the parent).
 // Roots:  approvedLocalRoot uses AI_STATUS_DECK_LOCAL_ROOTS when it is set (fail-closed when broken) and
 //         the zero-config defaults below LOCALAPPDATA / USERPROFILE only when it is unset or blank. The
-//         deck is always <LOCALAPPDATA>\AIStatusDeck where LOCALAPPDATA is known: the Orca bridge never
-//         receives the variable, so an explicit deck elsewhere is refused (deckRootProblem).
+//         deck always requires a valid <LOCALAPPDATA>\AIStatusDeck location: the Claude statusLine
+//         mirror and the plugin must use the same folder, so an explicit deck elsewhere is refused
+//         (deckRootProblem).
 // Reader: bounded read on the verified handle, schema/kind validation.
-// Watcher: fs.watch on the folder + debounce + serialized reads + polling backup.
 import fs from 'node:fs'
 import path from 'node:path'
 
 export const DEFAULT_MAX_BYTES = 256 * 1024
-const TRANSIENT = new Set(['EPERM', 'EBUSY', 'EACCES'])
 const MAX_PATH_CHARS = 1024
 const win = process.platform === 'win32'
-
-function sleepSync(ms) {
-  if (ms > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
-}
 
 const samePath = (a, b) => (win ? a.toLowerCase() === b.toLowerCase() : a === b)
 const fail = (code) => ({ ok: false, code })
@@ -162,7 +150,6 @@ function verifiedDeckAlias(expected, actual, env) {
 
 /** True when an explicit deck designates the verified <LOCALAPPDATA>\AIStatusDeck. */
 function deckIsDefault(explicit, env) {
-  if (env.LOCALAPPDATA === undefined) return true // isolated explicit environment
   const def = defaultLocalRoot('deck', env)
   if (def === null) return false
   if (!win) return samePath(path.resolve(explicit), def)
@@ -170,7 +157,7 @@ function deckIsDefault(explicit, env) {
   try {
     const check = checkTrustedPath(def, def, fs, { env })
     if (check.ok) return verifiedDeckAlias(def, explicit, env)
-    // The bridge can create the final component. Prove the parents match and both names are absent.
+    // The plugin can create the final component. Prove the parents match and both names are absent.
     return check.code === 'missing' && verifiedDeckAlias(path.dirname(def), path.dirname(explicit), env) &&
       checkTrustedPath(explicit, explicit, fs, { env }).code === 'missing'
   } catch {
@@ -180,8 +167,8 @@ function deckIsDefault(explicit, env) {
 
 /**
  * Why the deck root is refused although AI_STATUS_DECK_LOCAL_ROOTS names one: 'deck_not_default' when the
- * explicit deck is not <LOCALAPPDATA>\AIStatusDeck (the Orca bridge, which never receives the variable,
- * would write elsewhere). null otherwise (including unset and broken values).
+ * explicit deck is not <LOCALAPPDATA>\AIStatusDeck (the plugin and the zero-config Claude statusLine
+ * mirror would look at different folders). null otherwise (including unset and broken values).
  */
 export function deckRootProblem(env = process.env) {
   try {
@@ -197,8 +184,8 @@ export function deckRootProblem(env = process.env) {
 /**
  * A launch-time configuration prepared by the fixed-volume preflight, or the zero-config default when
  * AI_STATUS_DECK_LOCAL_ROOTS is unset/blank. A set but broken value is fail-closed (null, no fallback).
- * The deck role is the same folder for the bridge and every reader: an explicit deck must be
- * <LOCALAPPDATA>\AIStatusDeck wherever LOCALAPPDATA is known (deckRootProblem).
+ * The deck role is the same folder for the mirror and every reader: an explicit deck must be
+ * the verified alias of <LOCALAPPDATA>\AIStatusDeck (deckRootProblem).
  */
 export function approvedLocalRoot(role, env = process.env) {
   try {
@@ -375,7 +362,7 @@ export async function checkTrustedPathAsync(target, root, fsImpl = fs, opts = {}
 }
 
 /**
- * Makes sure the trusted root folder `dir` exists (the bridge's output folder). An existing folder is
+ * Makes sure the trusted root folder `dir` exists (the deck folder for Claude keys). An existing folder is
  * only checked. A missing one is created only when it is the zero-config deck root
  * (<LOCALAPPDATA>\AIStatusDeck for `opts.env`) or an approved volume GUID root, with one non-recursive
  * mkdir of the last component, only when the parent already exists and passes checkTrustedPath; the new
@@ -387,13 +374,15 @@ export async function checkTrustedPathAsync(target, root, fsImpl = fs, opts = {}
  */
 export function ensureTrustedDir(dir, fsImpl = fs, opts = {}) {
   const env = opts.env ?? process.env
+  const deckDefault = defaultLocalRoot('deck', env)
+  const pinned = isPinnedVolumePath(dir)
+  if (pinned && deckDefault === null) return fail('create_not_default_root')
   const check = (p) => checkTrustedPath(p, p, fsImpl, { env })
   const first = check(dir)
   if (first.ok) return first.leaf && first.leaf.isDirectory() ? { ok: true, created: false } : fail('not_dir')
   if (first.code !== 'missing') return first
   const full = path.resolve(dir)
-  const deckDefault = defaultLocalRoot('deck', env)
-  if (!isPinnedVolumePath(dir) && (deckDefault === null || !samePath(full, deckDefault))) return fail('create_not_default_root')
+  if (!pinned && (deckDefault === null || !samePath(full, deckDefault))) return fail('create_not_default_root')
   const parent = path.dirname(full)
   if (samePath(parent, full)) return fail('create_no_parent')
   const up = check(parent)
@@ -535,79 +524,6 @@ export function readHandle(fd, maxBytes, fsImpl = fs) {
 
 /**
  * @param {string} file
- * @param {unknown} value
- * @param {{fs?: typeof fs, retries?: number, retryDelayMs?: number, maxBytes?: number, root?: string, random?: () => string, env?: Record<string, string | undefined>}} [opts]
- * @returns {{ok: true} | {ok: false, code: string}}
- */
-export function writeJsonAtomic(file, value, opts = {}) {
-  const fsx = opts.fs ?? fs
-  const retries = Math.max(1, opts.retries ?? 5)
-  const delay = opts.retryDelayMs ?? 25
-  const maxBytes = opts.maxBytes ?? DEFAULT_MAX_BYTES
-  const root = opts.root ?? (typeof file === 'string' ? path.dirname(file) : '')
-  const env = opts.env
-  const chk = checkTrustedPath(file, root, fsx, { env })
-  if (!chk.ok) return chk
-  if (chk.leaf && !chk.leaf.isFile()) return fail('not_file')
-  const dir = path.dirname(file)
-  const dirChk = checkTrustedPath(dir, root, fsx, { env })
-  if (!dirChk.ok) return dirChk
-  if (!dirChk.leaf) return fail('missing')
-  if (!dirChk.leaf.isDirectory()) return fail('not_dir')
-  let tmp = null // set only once this call has created the temp file
-  try {
-    // Identity of the checked folder; read again right before the rename (a swapped folder is refused).
-    const dirId = fsx.lstatSync(dir, { bigint: true })
-    if (dirId.isSymbolicLink() || !dirId.isDirectory()) return fail('reparse_point')
-    const bytes = Buffer.from(JSON.stringify(value), 'utf8')
-    if (bytes.length > maxBytes) return fail('too_large')
-    const rand = (opts.random ?? (() => Math.random().toString(36).slice(2, 10)))()
-    const name = path.join(dir, `.${path.basename(file)}.${process.pid}.${rand}.tmp`)
-    const fd = fsx.openSync(name, 'wx')
-    tmp = name
-    try {
-      if (fsx.fstatSync(fd, { bigint: true }).dev !== dirId.dev) return fail('outside_root')
-      let off = 0
-      while (off < bytes.length) {
-        const n = fsx.writeSync(fd, bytes, off, bytes.length - off)
-        if (!(n > 0)) return fail('short_write')
-        off += n
-      }
-      try {
-        fsx.fsyncSync(fd)
-      } catch {
-        // fsync is best effort (some filesystems refuse it)
-      }
-    } finally {
-      fsx.closeSync(fd)
-    }
-    for (let attempt = 1; ; attempt++) {
-      const dirNow = fsx.lstatSync(dir, { bigint: true })
-      if (dirNow.isSymbolicLink() || !dirNow.isDirectory() || identityVerdict(dirId, dirNow)) return fail('changed')
-      try {
-        fsx.renameSync(tmp, file)
-        tmp = null
-        return { ok: true }
-      } catch (e) {
-        if (!TRANSIENT.has(e?.code) || attempt >= retries) return fail(errCode(e))
-        sleepSync(delay * attempt)
-      }
-    }
-  } catch (e) {
-    return fail(errCode(e))
-  } finally {
-    if (tmp) {
-      try {
-        fsx.rmSync(tmp, { force: true })
-      } catch {
-        // best effort
-      }
-    }
-  }
-}
-
-/**
- * @param {string} file
  * @param {{maxBytes?: number, schema?: number, kind?: string, root?: string, fs?: typeof fs, env?: Record<string, string | undefined>}} [opts]
  */
 export function readJsonSafe(file, opts = {}) {
@@ -669,136 +585,5 @@ export async function readJsonSafeAsync(file, { maxBytes = DEFAULT_MAX_BYTES, sc
     return fail(errCode(e))
   } finally {
     await h.handle.close().catch(() => {})
-  }
-}
-
-/**
- * localOnly rule (lexical, no I/O): a pinned volume root with a pinned file, or a drive-letter root
- * that equals a zero-config default when no explicit roots are configured. Every watch and read
- * still runs checkTrustedPath.
- */
-function localOnlyAllowed(file, root, env) {
-  if (isPinnedVolumePath(root)) return isPinnedVolumePath(file)
-  if (!isLocalAbsolutePath(root).ok || !isLocalAbsolutePath(file).ok) return false
-  if (!unsetConfig(env.AI_STATUS_DECK_LOCAL_ROOTS)) return false
-  return Object.keys(DEFAULT_LOCAL_ROOTS).some((role) => {
-    const approved = defaultLocalRoot(role, env)
-    return approved !== null && samePath(approved, root)
-  })
-}
-
-/**
- * Calls `onChange(result)` with the read result whenever it differs from the last one
- * (content for ok results, the error code otherwise). Returns `{ close }`.
- * @param {string} file
- * @param {(r: ReturnType<typeof readJsonSafe>) => void} onChange
- * The folder is watched only after it passed checkTrustedPath (local volume, no reparse point from the
- * drive root down); the check is repeated before every (re-)registration.
- * @param {{debounceMs?: number, pollMs?: number, read?: (file: string) => unknown, readOptions?: object,
- *   root?: string, localOnly?: boolean, env?: Record<string, string | undefined>, fs?: typeof fs}} [opts]
- */
-export function watchJson(file, onChange, opts = {}) {
-  const debounceMs = opts.debounceMs ?? 150
-  const pollMs = opts.pollMs ?? 5000
-  const fsx = opts.fs ?? fs
-  const dir = path.dirname(file)
-  const root = opts.root ?? opts.readOptions?.root ?? dir
-  if (opts.localOnly && win && !localOnlyAllowed(file, root, opts.env ?? process.env)) {
-    onChange(fail('unapproved_root'))
-    return { close() {} }
-  }
-  // opts.env only decides the localOnly approval; reads and the watch registration use the process
-  // environment for the system-drive gate (the plugin passes no env).
-  const read = opts.read ?? ((f) => readJsonSafe(f, { ...opts.readOptions, root, fs: fsx }))
-  const name = path.basename(file)
-  let closed = false
-  let watcher = null
-  let debounce = null
-  let running = false
-  let again = false
-  let last
-
-  const dropWatcher = () => {
-    if (!watcher) return
-    try {
-      watcher.close()
-    } catch {
-      // ignore
-    }
-    watcher = null
-  }
-
-  const ensureWatcher = () => {
-    if (watcher || closed) return
-    const chk = checkTrustedPath(dir, root, fsx)
-    if (!chk.ok || !chk.leaf || !chk.leaf.isDirectory()) return // refused or missing: the poll retries
-    try {
-      const w = fsx.watch(dir, { persistent: false }, (_event, fname) => {
-        if (!fname || fname.toString() === name) schedule()
-      })
-      w.on('error', () => {
-        if (watcher === w) dropWatcher()
-        schedule()
-      })
-      watcher = w
-    } catch {
-      watcher = null // directory missing: the poll retries
-    }
-  }
-
-  const run = async () => {
-    if (closed) return
-    if (running) {
-      again = true
-      return
-    }
-    running = true
-    try {
-      do {
-        again = false
-        let r
-        try {
-          r = await read(file)
-        } catch (e) {
-          r = fail(errCode(e))
-        }
-        if (closed) return
-        if (!r.ok && r.code === 'missing') dropWatcher()
-        const sig = r.ok ? `ok:${JSON.stringify(r.value)}` : `err:${r.code}`
-        if (sig !== last) {
-          last = sig
-          try {
-            onChange(r)
-          } catch {
-            // a listener error must not stop the watcher
-          }
-        }
-      } while (again && !closed)
-    } finally {
-      running = false
-    }
-    ensureWatcher()
-  }
-
-  function schedule() {
-    if (closed) return
-    clearTimeout(debounce)
-    debounce = setTimeout(run, debounceMs)
-  }
-
-  const poll = setInterval(() => {
-    ensureWatcher()
-    run()
-  }, pollMs)
-  ensureWatcher()
-  run()
-
-  return {
-    close() {
-      closed = true
-      clearTimeout(debounce)
-      clearInterval(poll)
-      dropWatcher()
-    }
   }
 }
