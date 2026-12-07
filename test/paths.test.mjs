@@ -48,20 +48,29 @@ test('TC-F02 unsafe roots or targets are refused before any file-system call (no
   }
 })
 
-test('TC-F03 a mapped or remote drive (real path resolves to UNC) is refused as remote_volume', async () => {
-  // A mapped drive answers lstat for Z:\ and Z:\deck like a local folder; only its real path gives it away.
+test('TC-F03 (changed) a mapped or remote drive is refused: other letters before any I/O, a remapped system letter by its UNC real path', async () => {
+  // A mapped drive letter that is not the Windows system drive never reaches the file system (TC-Z18).
+  const sys = process.platform === 'win32' ? String(process.env.SystemRoot)[0].toUpperCase() : 'Z'
+  if (process.platform === 'win32') {
+    const other = sys === 'Z' ? 'Y' : 'Z'
+    const none = []
+    const touch = { ...fs, lstatSync: (p) => none.push(p), realpathSync: Object.assign((p) => none.push(p), { native: (p) => none.push(p) }) }
+    assert.equal(checkTrustedPath(`${other}:\\deck\\state.json`, `${other}:\\deck`, touch).code, 'drive_not_fixed')
+    assert.deepEqual(none, [])
+  }
+  // The system letter remapped to a share answers lstat like a local folder; only its real path gives it away.
   const seen = []
   const lstat = (p, o) => {
     seen.push(p)
-    if (seen.length > 2) throw new Error('nothing below the root may be touched on a remote volume')
+    if (seen.length > 3) throw new Error('nothing below the root may be touched on a remote volume')
     return fs.lstatSync(process.cwd(), o)
   }
   const fake = { ...fs, realpathSync: Object.assign((p) => p, { native: (p) => `\\\\nas\\share${p.slice(2)}` }), lstatSync: lstat }
-  const r = checkTrustedPath('Z:\\deck\\state.json', 'Z:\\deck', fake)
+  const r = checkTrustedPath(`${sys}:\\deck\\state.json`, `${sys}:\\deck`, fake)
   assert.equal(r.ok, false)
   assert.equal(r.code, 'remote_volume')
   seen.length = 0
-  assert.equal(readJsonSafe('Z:\\deck\\state.json', { root: 'Z:\\deck', fs: fake }).code, 'remote_volume')
+  assert.equal(readJsonSafe(`${sys}:\\deck\\state.json`, { root: `${sys}:\\deck`, fs: fake }).code, 'remote_volume')
 })
 
 test('TC-F04 reparse points anywhere from the trusted root down (not only the parent) are refused', async (t) => {
@@ -139,7 +148,7 @@ test('TC-F06 env paths on UNC shares are refused per provider; one failing provi
       path.join(deck, CLAUDE_MIRROR_FILE),
       JSON.stringify({ schema: 1, source: 'claude-statusline', written_at: iso, windows: { '5h': { used_pct: 10, resets_at: sec(now + HOUR), captured_at: iso }, '7d': { used_pct: 20, resets_at: sec(now + DAY), captured_at: iso } } })
     )
-    const env = { AI_STATUS_DECK_DIR: deck, CODEX_HOME: '\\\\srv\\c\\.codex', AGY_USAGE_MIRROR_DIR: '\\\\srv\\g', USERPROFILE: dir, LOCALAPPDATA: dir }
+    const env = { AI_STATUS_DECK_DIR: deck, CODEX_HOME: '\\\\srv\\c\\.codex', AGY_USAGE_MIRROR_DIR: '\\\\srv\\g', USERPROFILE: dir, LOCALAPPDATA: dir, SystemRoot: process.env.SystemRoot }
     env.AI_STATUS_DECK_LOCAL_ROOTS = JSON.stringify({ schema: 1, deck: fixtureVolumePath(deck), codex: env.CODEX_HOME, gemini: env.AGY_USAGE_MIRROR_DIR })
     const all = (await readAllUsage({ env, now }))
     assert.equal(all.claude.error, undefined)
@@ -240,9 +249,11 @@ test('TC-F09 first access order: every ancestor from the drive root is lstat-ed 
     assert.ok(before.every(([n]) => n === 'lstatSync'), `only lstat before realpath: ${JSON.stringify(before)}`)
     const expected = []
     let cur = path.parse(dir).root
+    // Establish the system volume before the first target-drive access (TC-Z28).
+    if (process.platform === 'win32') expected.push(process.env.SystemRoot)
     expected.push(cur)
     for (const part of path.relative(cur, dir).split(path.sep)) expected.push((cur = path.join(cur, part)))
-    assert.deepEqual(before.map(([, p]) => p.toLowerCase()), expected.map((p) => p.toLowerCase()), 'drive root first, then each ancestor down to the root')
+    assert.deepEqual(before.map(([, p]) => p.toLowerCase()), expected.map((p) => p.toLowerCase()), 'SystemRoot first, then the target drive root and each ancestor')
   } finally {
     rmrf(dir)
   }

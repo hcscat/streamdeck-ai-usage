@@ -1,4 +1,4 @@
-// TC-T16..T26: tools/deck-env.ps1 registers AI_STATUS_DECK_LOCAL_ROOTS in the user environment
+// TC-T16..T32: tools/deck-env.ps1 registers AI_STATUS_DECK_LOCAL_ROOTS in the user environment
 // (dry run by default, -Apply with a backup record, -Rollback). Every case here uses a mock store file
 // under .tmp/ (-StoreFile); the real user environment is only read, before and after, to prove it is unchanged.
 import { test, before, after } from 'node:test'
@@ -220,6 +220,25 @@ test('TC-T22 the real user store never takes a hand-written -Configuration (only
       assert.equal(r.result.code, 'direct_configuration_not_allowed')
     }
     assert.deepEqual(fs.readdirSync(f.records), [])
+  } finally {
+    rmrf(f.dir)
+  }
+})
+
+test('TC-T32 the real user store refuses a deck folder other than %LOCALAPPDATA%\\AIStatusDeck (exit 40), before anything else', { skip: !win }, () => {
+  const f = fixture()
+  try {
+    const custom = path.join(f.dir, 'MyDeck')
+    fs.mkdirSync(custom)
+    const nowhere = path.join(f.dir, 'no-such-folder')
+    for (const args of [['-Path', custom, '-RecordDir', f.records], ['-Path', custom, '-RecordDir', nowhere, '-Apply']]) {
+      const r = PS(args)
+      assert.equal(r.status, 40, r.stdout)
+      assert.equal(r.result.code, 'custom_deck_unsupported')
+      assert.ok(!r.stdout.includes(custom), 'the path is not printed')
+    }
+    assert.deepEqual(fs.readdirSync(f.records), [])
+    assert.deepEqual(fs.readdirSync(custom), [])
   } finally {
     rmrf(f.dir)
   }

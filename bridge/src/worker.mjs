@@ -3,14 +3,20 @@
 // - agent.status.changed / workspace.created / workspace.removed -> 250 ms debounced refresh
 // - refresh every HEARTBEAT_MS (15 s) = heartbeat (state.json heartbeat_at; the deck expires it at 45 s)
 // - workspace.list failing -> nothing is written, so the heartbeat ages and the deck shows "연결 끊김"
-// - state.json is written only when the output folder exists; the folder is created by the install
-//   step (tools/init-deck-dir.ps1), never by this worker. Without it the worker runs dry and reports.
+// - output folder: always %LOCALAPPDATA%\AIStatusDeck in production (Orca passes LOCALAPPDATA,
+//   SystemRoot, SYSTEMDRIVE and WINDIR to workers, never AI_STATUS_DECK_LOCAL_ROOTS). An explicit `deck`
+//   (tests, explicit environments) must be that same folder (deck_not_default otherwise) and a broken
+//   value is fail-closed (dry run). A missing folder is created by ensureTrustedDir: only the last
+//   component of that default root, only below an existing trusted parent on the Windows system drive,
+//   re-checked (no reparse point, same volume) before state.json is written. Failures are reported as
+//   write_code (dry_run_no_folder, deck_not_default, drive_not_fixed, create_parent_missing,
+//   create_parent_reparse_point, create_EACCES, ...)
 // - failures: remembered per pane with terminal, session and time; dropped when the roster no longer
 //   backs them (core logic in deck-state.mjs reconcileFailures)
 // - errors are reported by code only; host error messages (which may carry paths) are never logged
 // No network, no child processes, no orca runtime files; Node built-ins only.
 import path from 'node:path'
-import { approvedLocalRoot, writeJsonAtomic, checkTrustedPath } from './atomic-file.mjs'
+import { approvedLocalRoot, deckRootProblem, writeJsonAtomic, ensureTrustedDir } from './atomic-file.mjs'
 import { buildDeckState, reconcileFailures, isThisMachine, HEARTBEAT_MS, MAX_PROJECTS } from './deck-state.mjs'
 
 export const ITEM_ID = 'ai-status-bridge'
@@ -39,6 +45,7 @@ export default function activate(orca) {
   const s = {
     orca,
     dir: deckDir(),
+    dirProblem: deckRootProblem(),
     closed: false,
     timer: null,
     debounce: null,
@@ -144,10 +151,14 @@ async function refresh(s, reason) {
   }
 }
 
-function outputFolderReady(dir) {
-  if (!dir) return false
-  const chk = checkTrustedPath(dir, dir)
-  return chk.ok && chk.leaf && chk.leaf.isDirectory()
+/** The output folder, created when only its last component is missing (never recursive). */
+function prepareOutputFolder(dir, problem) {
+  if (!dir) return { ok: false, code: problem ?? 'dry_run_no_folder' }
+  try {
+    return ensureTrustedDir(dir)
+  } catch (e) {
+    return { ok: false, code: `create_${codeOf(e)}` }
+  }
 }
 
 async function collectAndWrite(s, reason) {
@@ -197,12 +208,14 @@ async function collectAndWrite(s, reason) {
   }
 
   if (state && !s.closed) {
-    if (outputFolderReady(s.dir)) {
+    const folder = prepareOutputFolder(s.dir, s.dirProblem)
+    if (folder.ok) {
+      if (folder.created) probe.folder_created = true
       const r = writeJsonAtomic(path.join(s.dir, 'state.json'), state, { root: s.dir })
       probe.wrote = r.ok
       probe.write_code = r.ok ? null : r.code
     } else {
-      probe.write_code = 'dry_run_no_folder'
+      probe.write_code = folder.code
     }
   }
 

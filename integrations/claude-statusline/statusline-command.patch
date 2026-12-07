@@ -1,14 +1,14 @@
 diff --git a/statusline-command.js b/statusline-command.js
-index 068d56a..547cad7 100644
+index 068d56a..9b570e1 100644
 --- a/statusline-command.js
 +++ b/statusline-command.js
-@@ -159,6 +159,63 @@ function runThinkLine(raw) {
+@@ -159,6 +159,136 @@ function runThinkLine(raw) {
    });
  }
  
 +// AI Status Deck: fail-open local usage mirror. Runs after the screen line and both forwards finished;
 +// Reads and verifies the installed mirror before executing it.
-+const DECK_MIRROR_SHA256 = '04843b4601d8fe854bdaba3b6e2f2321950121a66dda4517437c1d49bc7d779e';
++const DECK_MIRROR_SHA256 = '2c5a603d3d0adc7159450ff13be92a3142b05ef60cdaf7749a54f8a3ac2c99f1';
 +const DECK_MIRROR_BUDGET_MS = 150;
 +function isPinnedVolumePath(value) {
 +  if (process.platform !== 'win32' || typeof value !== 'string' || value.length > 1024) return false
@@ -16,14 +16,76 @@ index 068d56a..547cad7 100644
 +  const unsafe = /[\/:\x00-\x1f*?"<>|]|[ .]$|^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)/i
 +  return Boolean(prefix && value.slice(prefix[0].length).split('\\').every((part) => part && !unsafe.test(part)))
 +}
-+async function readDeckMirrorSource(fsp, path, root) {
-+  const volume = path.parse(root).root;
-+  let dir = volume;
-+  for (const part of root.slice(volume.length).split(path.sep)) {
-+    dir = path.join(dir, part);
-+    const stat = await fsp.lstat(dir);
-+    if (!stat.isDirectory() || stat.isSymbolicLink()) return;
++function windowsSystemLocation(env) {
++  let letter = null
++  let systemRoot = null
++  let windowsDir = null
++  for (const [key, value] of Object.entries(env ?? {})) {
++    const name = key.toLowerCase()
++    if (name !== 'systemdrive' && name !== 'systemroot' && name !== 'windir') continue
++    if (value === undefined || value === '') continue
++    if (typeof value !== 'string' || value.length > 260) return null
++    const re = name === 'systemdrive' ? /^([A-Za-z]):$/ : /^([A-Za-z]):\\(?:[^\\/:*?"<>|\x00-\x1f]+\\)*[^\\/:*?"<>|\x00-\x1f]+\\?$/
++    const match = re.exec(value)
++    if (!match || value.split('\\').some((part) => part === '.' || part === '..')) return null
++    const drive = match[1].toUpperCase()
++    if (letter !== null && letter !== drive) return null
++    letter = drive
++    if (name === 'systemroot') systemRoot = value.replace(/\\$/, '')
++    if (name === 'windir') windowsDir = value.replace(/\\$/, '')
 +  }
++  return letter === null ? null : { letter, root: systemRoot ?? windowsDir }
++}
++function directoryVolume(st) {
++  if (st.isSymbolicLink() || !st.isDirectory() || !Number.isInteger(st.dev) || st.dev === 0) return null
++  return st.dev
++}
++function sameWindowsDeckDirectory(expectedPath, actualPath, expected, actual) {
++  return expectedPath.toLowerCase() === actualPath.toLowerCase() &&
++    expected.isDirectory() && !expected.isSymbolicLink() &&
++    actual.isDirectory() && !actual.isSymbolicLink() &&
++    expected.dev !== 0n && expected.dev === actual.dev &&
++    expected.ino !== 0n && expected.ino === actual.ino
++}
++function mirrorEnv(env, name) {
++  const keys = Object.keys(env ?? {}).filter((key) => key.toLowerCase() === name.toLowerCase())
++  return keys.length === 1 ? env[keys[0]] : undefined
++}
++function defaultMirrorRoot(base, leaf, system) {
++  if (!system?.root || typeof base !== 'string' || base.length > 1024 || /[\x00-\x1f*?"<>|]/.test(base) || !/^[A-Za-z]:[\\/]/.test(base)) return null
++  if (base[0].toUpperCase() !== system.letter) return null
++  const parts = base.slice(3).split(/[\\/]+/).filter(Boolean)
++  if (!parts.length || parts.some((part) => part === '.' || part === '..' || part.includes(':'))) return null
++  return base.slice(0, 2) + '\\' + parts.join('\\') + '\\' + leaf
++}
++function defaultMirrorRoots(env) {
++  const config = mirrorEnv(env, 'AI_STATUS_DECK_LOCAL_ROOTS')
++  if (config !== undefined && (typeof config !== 'string' || config.trim() !== '')) return null
++  const system = windowsSystemLocation(env)
++  const claude = defaultMirrorRoot(mirrorEnv(env, 'USERPROFILE'), '.claude', system)
++  const deck = defaultMirrorRoot(mirrorEnv(env, 'LOCALAPPDATA'), 'AIStatusDeck', system)
++  return claude && deck ? { claude, deck } : null
++}
++async function trustedMirrorFolder(fsp, path, root, system) {
++  const volume = path.parse(root).root
++  const pinned = isPinnedVolumePath(root)
++  if (!pinned) {
++    if (!system?.root || root[0].toUpperCase() !== system.letter) return
++    const dev = directoryVolume(await fsp.lstat(system.root))
++    if (dev === null || directoryVolume(await fsp.lstat(volume)) !== dev) return
++  }
++  let dir = volume
++  let stat
++  for (const part of root.slice(volume.length).split(path.sep)) {
++    dir = path.join(dir, part)
++    stat = await fsp.lstat(dir, { bigint: true })
++    if (!stat.isDirectory() || stat.isSymbolicLink()) return
++  }
++  if (!pinned && (await fsp.realpath(root)).toLowerCase() !== root.toLowerCase()) return
++  return stat
++}
++async function readDeckMirrorSource(fsp, path, root, system) {
++  if (!(await trustedMirrorFolder(fsp, path, root, system))) return
 +  const file = path.join(root, 'ai-status-deck-usage-mirror.mjs');
 +  const before = await fsp.lstat(file, { bigint: true });
 +  if (!before.isFile() || before.isSymbolicLink() || before.ino === 0n || before.size <= 0n || before.size > 262144n) return;
@@ -52,11 +114,22 @@ index 068d56a..547cad7 100644
 +      if (Number.isFinite(w?.used_percentage) && Number.isFinite(w?.resets_at)) rate_limits[name] = { used_percentage: w.used_percentage, resets_at: w.resets_at };
 +    }
 +    if (!Object.keys(rate_limits).length) return;
-+    const config = process.env.AI_STATUS_DECK_LOCAL_ROOTS;
-+    if (!config || config.length > 8192) return;
-+    const roots = JSON.parse(config);
-+    if (roots?.schema !== 1 || !isPinnedVolumePath(roots.claude) || !isPinnedVolumePath(roots.deck)) return;
-+    const src = await readDeckMirrorSource(fs.promises, path, roots.claude);
++    const system = windowsSystemLocation(process.env);
++    let roots = defaultMirrorRoots(process.env);
++    if (!roots) {
++      const config = process.env.AI_STATUS_DECK_LOCAL_ROOTS;
++      if (!config || config.length > 8192) return;
++      roots = JSON.parse(config);
++      if (roots?.schema !== 1 || !isPinnedVolumePath(roots.claude) || !isPinnedVolumePath(roots.deck)) return;
++      if (process.env.LOCALAPPDATA !== undefined) {
++        const expected = defaultMirrorRoot(process.env.LOCALAPPDATA, 'AIStatusDeck', system);
++        if (!expected || roots.deck.slice(path.parse(roots.deck).root.length).toLowerCase() !== expected.slice(3).toLowerCase()) return;
++        const left = await trustedMirrorFolder(fs.promises, path, expected, system);
++        const right = await trustedMirrorFolder(fs.promises, path, roots.deck, system);
++        if (!left || !right || !sameWindowsDeckDirectory(expected, await fs.promises.realpath(roots.deck), left, right)) return;
++      }
++    }
++    const src = await readDeckMirrorSource(fs.promises, path, roots.claude, system);
 +    if (!src || require('node:crypto').createHash('sha256').update(src).digest('hex') !== DECK_MIRROR_SHA256) return;
 +    const m = await import('data:text/javascript;base64,' + src.toString('base64'));
 +    await m.mirror({ rate_limits }, { dir: roots.deck, budgetMs: DECK_MIRROR_BUDGET_MS });
@@ -66,7 +139,7 @@ index 068d56a..547cad7 100644
  (async () => {
    const raw = await readStdin();
    let data = {};
-@@ -179,5 +236,6 @@ function runThinkLine(raw) {
+@@ -179,5 +309,6 @@ function runThinkLine(raw) {
      catch { resolve(); }
    });
    await Promise.all([printed, orcaP]);

@@ -27,13 +27,13 @@ const contrast = (a, b) => {
 
 // ---------- R: usage key colours ----------
 
-test('TC-R06 background follows remaining %: >=70 green, 30..69 yellow (dark text), <=29 red', () => {
+test('TC-R06 (changed) background follows remaining %: >=51 green, 20..50 yellow (dark text), <=19 red', () => {
   const cases = [
     [0, '#1B7A43', '#FFFFFF'], // 100 % left
-    [30, '#1B7A43', '#FFFFFF'], // 70 %
-    [31, '#EAB308', '#111827'], // 69 %
-    [70, '#EAB308', '#111827'], // 30 %
-    [71, '#C92A2A', '#FFFFFF'], // 29 %
+    [49, '#1B7A43', '#FFFFFF'], // 51 %
+    [50, '#EAB308', '#111827'], // 50 %
+    [80, '#EAB308', '#111827'], // 20 %
+    [81, '#C92A2A', '#FFFFFF'], // 19 %
     [100, '#C92A2A', '#FFFFFF'] // 0 %
   ]
   for (const [used, bg, fg] of cases) {
@@ -44,21 +44,22 @@ test('TC-R06 background follows remaining %: >=70 green, 30..69 yellow (dark tex
     assert.ok(fills.every((f) => f === fg), `used ${used}%: every text is ${fg}, got ${fills}`)
   }
   assert.ok(!textFills(key(win(50)).svg).includes('#FFFFFF'), 'no white text on yellow')
-  assert.equal(usageBand(70), 'high')
-  assert.equal(usageBand(69), 'mid')
-  assert.equal(usageBand(30), 'mid')
-  assert.equal(usageBand(29), 'low')
+  assert.equal(usageBand(51), 'high')
+  assert.equal(usageBand(50), 'mid')
+  assert.equal(usageBand(20), 'mid')
+  assert.equal(usageBand(19), 'low')
   assert.equal(usageBand(null), 'neutral')
   assert.equal(usageBand(Number.NaN), 'neutral')
 })
 
-test('TC-R07 "사용 %" mode keeps the remaining-% colour: used 80 % (20 % left) is red', () => {
-  const svg = key(win(80), 'used').svg
+test('TC-R07 (changed) "사용 %" mode keeps the remaining-% colour: used 81 % (19 % left) is red', () => {
+  const svg = key(win(81), 'used').svg
   assert.equal(bgOf(svg), '#C92A2A')
-  assert.ok(svg.includes('>80%<'))
+  assert.ok(svg.includes('>81%<'))
   assert.ok(svg.includes('>사용<'))
   assert.equal(bgOf(key(win(20), 'used').svg), '#1B7A43', 'used 20 % = 80 % left -> green')
-  assert.equal(usageLines(win(80), 'used', NOW).band, 'low')
+  assert.equal(usageLines(win(81), 'used', NOW).band, 'low')
+  assert.equal(usageLines(win(80), 'used', NOW).band, 'mid', 'used 80 % = 20 % left -> yellow')
 })
 
 test('TC-R08 reset and "no value" keys stay neutral dark grey without band colours or a gauge', () => {
@@ -227,13 +228,14 @@ test('TC-X09 Part B checklist uses the CLI 1.10.5 version flag (-v), not --versi
   assert.match(t, /streamdeck -v\b/)
 })
 
-test('TC-X10 PHASE1_SETUP.md: four steps with dry run, apply, rollback, bridge install, restart and dropdown check', () => {
+// X10 (changed for zero-config): two numbered steps; the environment variable dry run/apply/rollback moved to the advanced options.
+test('TC-X10 PHASE1_SETUP.md: two steps (bridge install, Stream Deck plugin with dropdown check) plus advanced dry run, apply and rollback', () => {
   const f = path.join(ROOT, 'docs', 'PHASE1_SETUP.md')
   assert.ok(fs.existsSync(f), 'docs/PHASE1_SETUP.md missing')
   const t = fs.readFileSync(f, 'utf8')
   for (const s of ['tools\\deck-env.ps1', '-Apply', '-Rollback', 'orca plugin install', 'workspace:read', 'agent:read', 'streamdeck restart local.ai-status-deck', 'npm run build', 'ORCA', '드롭다운']) {
     assert.ok(t.includes(s), `mentions ${s}`)
   }
-  assert.equal([...t.matchAll(/^## \d\. /gm)].length, 4, 'exactly four numbered steps')
+  assert.equal([...t.matchAll(/^## \d\. /gm)].length, 2, 'exactly two numbered steps')
   assert.ok(!/[A-Za-z]:\\Users\\[A-Za-z0-9_.-]+\\/i.test(t), 'no personal absolute path')
 })

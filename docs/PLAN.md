@@ -168,7 +168,9 @@ Stream Deck Neo 키 7개로 다음 두 가지를 보여 줍니다.
 | `codex` | Codex 프로필 폴더 | `sessions` 아래 rollout |
 | `gemini` | Antigravity 미러 폴더 | `quota-snapshot.json` |
 
-설치의 `-PrepareRoots`는 로컬 고정 드라이브, 재분석 지점, 루트 ACL을 확인하고 역할별 볼륨 GUID 경로를 발행합니다. 런타임은 승인된 프로세스 환경 `AI_STATUS_DECK_LOCAL_ROOTS`의 `schema: 1`과 해당 역할의 볼륨 경로만 사용합니다. 환경에 있는 기존 드라이브 문자 경로는 설치 후보를 고르는 데만 사용합니다. 원격 매핑, UNC, 허용되지 않은 장치 경로와 상대 구간은 파일 시스템 호출 전에 거부됩니다(TC-F12, T15).
+설치의 `-PrepareRoots`는 로컬 고정 드라이브, 재분석 지점, 루트 ACL을 확인하고 역할별 볼륨 GUID 경로를 발행합니다. 런타임은 `AI_STATUS_DECK_LOCAL_ROOTS`가 있으면 그 `schema: 1`과 해당 역할의 볼륨 경로만 사용하고, 값이 손상되면 해당 역할을 거부합니다(fail-closed). 변수가 없거나 공백이면 무설정 기본 경로(`%LOCALAPPDATA%\AIStatusDeck`, `%USERPROFILE%\.claude`·`.codex`·`.gemini\antigravity-cli\quota-mirror`)를 쓰며, 같은 경계 검사를 통과해야 합니다(TC-Z01~Z08). Orca 워커는 이 변수를 전달받지 못하므로 브리지는 항상 기본 덱 경로를 씁니다. 그래서 `deck`은 운영에서 항상 `%LOCALAPPDATA%\AIStatusDeck` 하나입니다. 명시 설정의 `deck`이 기본 경로와 다르면 브리지·Stream Deck·Claude 미러 읽기 모두 거부하고(`deck_not_default`, TC-Z25), `deck-env.ps1`은 실제 User 저장소에서 다른 `-Path`를 거부합니다(exit 40 `custom_deck_unsupported`, TC-T32).
+
+드라이브 문자 경로는 대상에 접근하기 전에 Windows 시스템 드라이브인지 확인합니다. `SystemDrive`·`SystemRoot`·`windir` 중 있는 값들이 같은 문자를 가리켜야 하며, 다른 드라이브 문자는 `drive_not_fixed`로 거부합니다. 대상 드라이브 루트를 열기 전에 `SystemRoot` 또는 `windir`의 볼륨 일련번호를 구합니다. 근거가 없거나 일련번호를 구할 수 없으면 `system_drive_unknown`으로 거부합니다. 대상 드라이브 루트의 일련번호가 같아야 나머지 상위 폴더를 확인합니다(TC-Z18~Z21, Z28). 고급 A의 볼륨 GUID 경로는 설치 단계에서 `Fixed`를 확인합니다. UNC, 허용되지 않은 장치 경로와 상대 구간은 파일 시스템 호출 전에 거부됩니다(TC-F12, T15).
 
 볼륨부터 아래 구성요소를 순서대로 확인하여 정션·심볼릭 링크를 거부합니다. 열린 파일의 일반 파일 여부, 파일 ID, 볼륨, 읽기 한도를 검증하며, watcher 재등록에도 같은 경계를 적용합니다(TC-F05, F08, F10).
 
@@ -176,11 +178,13 @@ Stream Deck Neo 키 7개로 다음 두 가지를 보여 줍니다.
 
 설치 시 덱 폴더의 기존 소유자와 운영 파일의 소유자·재분석 지점·명시적 쓰기 권한을 검사합니다. 적용과 복구는 DACL에만 적용합니다(TC-T09, T13, T14).
 
-상위 디렉터리가 검사와 열기 사이에 변경되는 경쟁은 OS ACL과 신뢰된 쓰기 주체에 의존합니다. 상태 파일은 Orca 브리지만, Claude 미러는 상태줄만 씁니다. Codex·Gemini 원본은 각 CLI가 관리합니다.
+**보안 경계:** 출하 코드는 외부 프로세스(`child_process`) 0건·외부 통신 0건을 유지합니다(TC-X01/X02). Node 내장 API로는 DACL·소유자를 읽을 수 없으므로, 무설정 모드는 Windows `%LOCALAPPDATA%` 사용자 프로필 기본 ACL(현재 사용자·SYSTEM·Administrators)을 신뢰합니다. 추가 ACL 강화를 원하는 환경만 선택적으로 `tools\init-deck-dir.ps1`(고급 A)을 사용합니다.
+
+상위 디렉터리가 검사와 열기 사이에 변경되는 경쟁은 OS ACL과 신뢰된 쓰기 주체에 의존합니다. writer는 첫 시도와 재시도 모두 `rename` 직전에 폴더 ID(볼륨·파일 ID)를 확인합니다. ID가 바뀌면 `changed`로 종료하고 임시 파일을 정리합니다. 임시 파일을 열 때도 폴더와 같은 볼륨인지 확인합니다(TC-Z24, Z29). 상태 파일은 Orca 브리지가, Claude 미러는 상태줄이 씁니다. Codex·Gemini 원본은 각 CLI가 관리합니다.
 
 ### 6.3 writer / reader / watcher
 
-- **폴더 생성:** writer는 폴더를 만들지 않습니다. 출력 폴더는 승인된 설치 단계(B-0)에서만 만듭니다. 브리지와 Claude 미러 모두 폴더가 없으면 기록하지 않습니다(TC-S11, TC-B05, TC-L04).
+- **폴더 생성:** writer(`writeJsonAtomic`)와 Claude 미러는 폴더를 만들지 않습니다(TC-S11, TC-L04). 덱 폴더는 브리지가 안전하게 자동 생성합니다(`ensureTrustedDir`). 무설정 기본 경로 `%LOCALAPPDATA%\AIStatusDeck`(또는 승인된 볼륨 GUID 루트)일 때만, 상위 폴더가 이미 있고 시스템 드라이브·재분석 지점·실제 경로 검사를 통과한 경우에만 비재귀 `mkdir` 1회로 마지막 폴더만 만들고, 만든 직후 재분석 지점과 상위와 같은 볼륨인지 다시 검사한 뒤에만 `state.json`을 씁니다(TC-Z09~Z14, Z22, Z23, B10~B12). 다른 위치는 `create_not_default_root`로 만들지 않습니다. 폴더 권한을 본인 전용 DACL로 더 강화하는 것은 선택 사항이며 `tools\init-deck-dir.ps1 -Apply`(고급 A, PART_B B-0)로 합니다.
 - **writer:**
   - `.<name>.<pid>.<rand>.tmp`를 `wx`(배타적)로 만들고, `writeSync` 반환값을 확인하며 모든 바이트를 쓸 때까지 반복합니다. 0바이트 쓰기는 `short_write`로 실패 처리합니다. 그다음 fsync → 닫기 → `rename`합니다.
   - `EPERM`/`EBUSY`/`EACCES`는 최대 5회 재시도하고, 대기 시간을 25 ms × 시도 횟수로 늘립니다.
@@ -208,7 +212,7 @@ Stream Deck Neo 키 7개로 다음 두 가지를 보여 줍니다.
 
 ## 8. Claude statusLine 미러 (`integrations/claude-statusline/`)
 
-- 패치: 추가 58줄(헬퍼 블록 57줄과 호출 1줄), 기존 줄 수정·삭제 없음. 미러 모듈은 `~/.claude/ai-status-deck-usage-mirror.mjs`(ESM)
+- 패치는 131줄(헬퍼 블록 130줄과 호출 1줄)을 추가하고 원래 줄을 보존합니다. 미러 모듈은 `~/.claude/ai-status-deck-usage-mirror.mjs`(ESM)입니다.
 - 호출 위치: `await Promise.all([printed, orcaP]);` 다음, `process.exit(0)` 전입니다. 화면 줄 출력과 Orca 훅이 끝난 뒤에 실행됩니다(ThinkLine은 출력 전에 끝남). 파싱된 값에서 두 창의 사용률과 리셋 시각만 넘깁니다.
 - 시간 격리:
   - 헬퍼는 150 ms 타이머를 먼저 만들고, 작업은 다음 마이크로태스크에서 시작합니다. 경쟁 시작 전 파일 접근은 0건입니다(TC-L12).

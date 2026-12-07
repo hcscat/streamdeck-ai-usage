@@ -82,7 +82,7 @@
 | L04 | 깨진 입력, 폴더 없음, UNC·상대·드라이브 상대, 원격 드라이브, 대상이 폴더, 40 KiB 이전 파일, 디스크 풀(ENOSPC), 느린 rename | 각각 사유 반환. 폴더를 만들지 않음, UNC는 fs 호출 0회, 임시 파일 정리, `budget_exceeded` | Pass |
 | L05 | 원본과 패치본을 가짜 HOME에서 3회씩 실행 | stdout·stderr·exit 동일, ThinkLine·Orca에 같은 stdin, 미러는 두 포워딩이 끝난 뒤 파싱된 객체를 받음 | Pass |
 | L06 | 폴더 없음, 경로가 파일로 막힘, 대상 잠김, 모듈 구문 오류, 로딩 중 throw, reject, 동기 throw, 끝나지 않는 I/O, 모듈 파일 없음 | 9가지 모두 L05와 같은 동등성 | Pass |
-| L07 | 패치 생성기 | 추가 58줄, 원래 줄 순서 그대로, 호출은 출력·포워딩 대기 뒤·exit 전, 멱등. 앵커 없음·중복·순서 뒤바뀜·이름 충돌은 거부 | Pass |
+| L07 | 패치 생성기 | 추가 131줄, 원래 줄 순서 그대로, 호출은 출력·포워딩 대기 뒤·exit 전, 멱등. 앵커 없음·중복·순서 뒤바뀜·이름 충돌은 거부 | Pass |
 | L08 | 패치 CLI | 같은 실경로(대소문자·상대 경로 포함)·기존 출력 거부 exit 2, 이미 패치됨 exit 3, 앵커 실패 exit 4, 입력 불변 | Pass |
 | L09 | 커밋된 `.patch` | 생성 결과와 같은 추가 줄, 삭제 0줄 | Pass |
 | L10 | 미러 모듈 정적 검사 | console·stdout/stderr·`require`·`*Sync` 호출 없음, import는 `node:fs`/`node:os`/`node:path`만 | Pass |
@@ -179,7 +179,7 @@ L05·L06 실행 방식:
 | X05 | 키·토큰 형태 문자열, 개인 절대 경로, 로컬 계정명 없음 | Pass |
 | X06 | Orca가 경로·UNC·`..`를 id/이름으로 넘겨도 state.json 값에 경로 형태 없음 | Pass |
 | X07 | heartbeat 15 s가 브리지 코드(`REFRESH_MS = HEARTBEAT_MS`)와 문서에서 일치 | Pass |
-| X08 | 패치 줄 수(추가 58줄)가 `.patch`, `patch.mjs`, 문서에서 일치 | Pass |
+| X08 | 패치 줄 수(추가 131줄)가 `.patch`, `patch.mjs`, 문서에서 일치 | Pass |
 
 ### O: Orca 실환경 스파이크 (1차 Phase 0, 수동 1회)
 

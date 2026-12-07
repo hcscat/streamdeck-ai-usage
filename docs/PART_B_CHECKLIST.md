@@ -16,7 +16,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $repo 'docs\PART_B_CHECKLIST.md') -P
 
 ## B-0. 출력 폴더 초기화 (설치 단계에서 명시적으로)
 
-브리지와 Claude 미러는 `%LOCALAPPDATA%\AIStatusDeck` 폴더를 **만들지 않습니다**(TC-S11, TC-B05, TC-L04). 이 단계에서만 만듭니다.
+Claude 미러는 `%LOCALAPPDATA%\AIStatusDeck` 폴더를 **만들지 않습니다**(TC-S11, TC-L04). 무설정 설치에서는 Orca 브리지가 상위 폴더 검사 후 이 폴더 하나만 만듭니다(TC-B11, Z09). 이 단계는 그 폴더의 소유자·DACL 강화와 설치 기록이 필요할 때 씁니다.
 
 ```powershell
 & powershell -NoProfile -ExecutionPolicy Bypass -File "$repo\tools\init-deck-dir.ps1"          # 1) 확인만: exists=false 예상
@@ -56,7 +56,7 @@ Stream Deck·Orca·Claude를 이 설정을 상속하는 환경에서 시작합�
 ### 사전 확인
 - [ ] 동등성 테스트 통과: `cd $repo; node --test --test-name-pattern="TC-L" test/` 결과 전부 Pass
 - [ ] 적용할 변경 검토: `integrations/claude-statusline/statusline-command.patch`
-  - 추가 58줄, 삭제와 수정 0줄. 헬퍼 함수 블록 57줄과 호출 1줄입니다. 미러 모듈은 `ai-status-deck-usage-mirror.mjs`(ESM)입니다.
+  - 추가 131줄, 삭제와 수정 0줄. 헬퍼 함수 블록 130줄과 호출 1줄입니다. 미러 모듈은 `ai-status-deck-usage-mirror.mjs`(ESM)입니다.
   - 호출 위치는 `await Promise.all([printed, orcaP]);` 바로 다음, `process.exit(0)` 직전입니다. 화면 출력과 Orca 포워딩이 끝난 뒤에만 실행됩니다(ThinkLine은 출력 전에 이미 끝남).
   - 파싱된 객체의 두 창에서 사용률과 리셋 시각만 전달합니다. 사용할 창이 없으면 모듈을 읽지 않습니다.
   - **150 ms 비동기 대기 범위:**
@@ -198,7 +198,7 @@ streamdeck validate local.ai-status-deck.sdPlugin
 ## B-4. Neo 실기기 한글 SVG와 PNG 비교 (TC-P04)
 
 1. [ ] Stream Deck 앱에서 "AI Status Deck → [테스트] 렌더 비교 (Phase 0)" 액션을 Neo 키 하나에 놓습니다. 주인님이 관리하는 `ORCA` 폴더 안의 빈 키를 권장합니다. 액션 목록에서 체크무늬 아이콘으로 구분됩니다.
-2. [ ] 키를 6번 누르면서 다음 순서로 확인합니다: `project-attention` SVG → PNG → `usage-claude-5h` SVG → PNG → `usage-reset` SVG → PNG
+2. [ ] 키를 6번 누르면서 `project-attention` SVG·PNG, `usage-claude-5h` SVG·PNG, `usage-reset` SVG·PNG 순서로 확인합니다. Claude 5h 샘플의 잔여량 63%는 두 이미지 모두 녹색(51% 이상)입니다. 20~50%는 노란색, 19% 이하는 빨간색입니다.
 3. [ ] 항목마다 다음을 기록합니다: 한글 글리프가 □로 나오지 않는지, 잘림·겹침이 없는지, 1 m 거리 가독성, 색 대비
 4. 판정: SVG가 모든 항목을 통과하면 **SVG를 유지**합니다. 하나라도 실패하면 PNG 경로(GDI+ 렌더)로 바꿉니다. 샘플은 `streamdeck/samples/`에 있고 PNG는 `tools/gen-png-samples.ps1`로 다시 만들 수 있습니다.
 5. [ ] 확인이 끝나면 테스트 액션을 키에서 지웁니다(실사용 키에 두지 않음).

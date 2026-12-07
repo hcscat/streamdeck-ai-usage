@@ -20,7 +20,7 @@ const KEY_RE = /^local::ws_[0-9a-f]{16}$/
 const PATH_LIKE = /[A-Za-z]:[\\/]|[\\/]{2}|^[\\/]|\.\.[\\/]/
 const CONTROL = /[\u0000-\u001f\u007f]/
 
-/** The deck folder and the trusted root its files are checked from (the folder itself). */
+/** Resolve the shared deck location, verifying any explicit Windows alias against the default. */
 export function deckLocation(env = process.env) {
   const dir = approvedLocalRoot('deck', env)
   return { dir, root: dir }

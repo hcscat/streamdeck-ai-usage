@@ -22,17 +22,20 @@ export const COLORS = Object.freeze({
  * fg is used for every text, the gauge fill and (translucent) its track; each pair is >= 4.5:1 (TC-R10).
  */
 export const USAGE_BANDS = Object.freeze({
-  high: Object.freeze({ bg: '#1B7A43', fg: '#FFFFFF' }), // >= 70 % left
-  mid: Object.freeze({ bg: '#EAB308', fg: '#111827' }), // 30..69 % left: dark text, never white on yellow
-  low: Object.freeze({ bg: '#C92A2A', fg: '#FFFFFF' }), // <= 29 % left
+  high: Object.freeze({ bg: '#1B7A43', fg: '#FFFFFF' }), // >= 51 % left
+  mid: Object.freeze({ bg: '#EAB308', fg: '#111827' }), // 20..50 % left: dark text, never white on yellow
+  low: Object.freeze({ bg: '#C92A2A', fg: '#FFFFFF' }), // <= 19 % left
   neutral: Object.freeze({ bg: '#1F2328', fg: '#FFFFFF' }) // 리셋됨 / 값 없음: not to be confused with a level
 })
 
-/** 'high' (>= 70), 'mid' (30..69), 'low' (<= 29) or 'neutral' when there is no number. */
+/**
+ * 'high' (>= 51), 'mid' (20..50), 'low' (<= 19) or 'neutral' when there is no number. The value is the
+ * displayed (rounded) remaining % from normalizeWindow, so the colour always matches the number shown.
+ */
 export function usageBand(remainingPct) {
   if (typeof remainingPct !== 'number' || !Number.isFinite(remainingPct)) return 'neutral'
-  if (remainingPct >= 70) return 'high'
-  if (remainingPct >= 30) return 'mid'
+  if (remainingPct >= 51) return 'high'
+  if (remainingPct >= 20) return 'mid'
   return 'low'
 }
 

@@ -11,7 +11,9 @@
   Source of the value:
     - user environment (default): always init-deck-dir.ps1 -PrepareRoots, which checks the fixed local
       volume, junctions, owner and ACL of every root (-Path/-ClaudeDir/-CodexDir/-GeminiDir pass through).
-      A hand-written -Configuration is refused here (exit 40, direct_configuration_not_allowed).
+      A hand-written -Configuration is refused here (exit 40, direct_configuration_not_allowed), and so is
+      a -Path other than %LOCALAPPDATA%\AIStatusDeck (exit 40, custom_deck_unsupported): the Orca bridge
+      never receives this variable and always writes the default deck folder.
     - -StoreFile <json> (tests only): a mock store; -Configuration '<json>' is accepted only there.
   The value is checked again: schema 1, only deck/claude/codex/gemini, deck required, every root a local
   volume GUID path (\\?\Volume{GUID}\...) without relative, reserved or unsafe segments, compact JSON at
@@ -89,6 +91,18 @@ if ($SimulateFailure -and -not $StoreFile) { Out-Result @{ ok = $false; code = '
 if ($Configuration -and -not $StoreFile) {
   Write-Output 'the user environment only takes roots verified by init-deck-dir.ps1 -PrepareRoots (omit -Configuration)'
   Out-Result @{ ok = $false; code = 'direct_configuration_not_allowed' } 40
+}
+# The Orca bridge never receives AI_STATUS_DECK_LOCAL_ROOTS (plugin host env allowlist) and always writes
+# %LOCALAPPDATA%\AIStatusDeck, and the readers refuse an explicit deck elsewhere (deck_not_default), so the
+# user environment only takes the default deck folder. A custom -Path stays possible for mock stores.
+if ($Path -and -not $StoreFile) {
+  $localAppData = [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+  $defaultDeck = if ($localAppData) { [System.IO.Path]::GetFullPath((Join-Path $localAppData 'AIStatusDeck')).TrimEnd('\') } else { '' }
+  try { $wantedDeck = [System.IO.Path]::GetFullPath($Path).TrimEnd('\') } catch { $wantedDeck = '' }
+  if (-not $defaultDeck -or -not [string]::Equals($wantedDeck, $defaultDeck, [System.StringComparison]::OrdinalIgnoreCase)) {
+    Write-Output 'the Orca bridge always writes %LOCALAPPDATA%\AIStatusDeck: a custom deck folder is not supported in the user environment (omit -Path)'
+    Out-Result @{ ok = $false; code = 'custom_deck_unsupported' } 40
+  }
 }
 
 $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User

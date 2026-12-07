@@ -280,7 +280,7 @@ function fakeHome(dir) {
 }
 
 function runStatusline(script, home, stdin, deck) {
-  const env = { ...process.env, USERPROFILE: home, HOME: home, AI_STATUS_DECK_LOCAL_ROOTS: fixtureRoots(home, deck) }
+  const env = { ...process.env, USERPROFILE: home, HOME: home, LOCALAPPDATA: path.dirname(deck), AI_STATUS_DECK_LOCAL_ROOTS: fixtureRoots(home, deck) }
   const t0 = Date.now()
   const r = spawnSync(process.execPath, [script], { input: stdin, env, encoding: 'utf8', timeout: 60_000, windowsHide: true })
   return { status: r.status, stdout: r.stdout, stderr: r.stderr, ms: Date.now() - t0 }
@@ -415,12 +415,19 @@ export function mirror(data, opts) {
   }
 })
 
+function makeDefaultDeck(dir) {
+  const deck = path.join(dir, 'AIStatusDeck')
+  fs.mkdirSync(deck)
+  return deck
+}
+
 const FAILURES = {
-  'no deck folder': { makeDeck: (dir) => path.join(dir, 'never-created') },
+  'no deck folder': { makeDeck: (dir) => path.join(dir, 'AIStatusDeck') },
   'deck path blocked by a file': {
     makeDeck: (dir) => {
-      fs.writeFileSync(path.join(dir, 'blocker'), 'x')
-      return path.join(dir, 'blocker', 'deck')
+      const deck = path.join(dir, 'AIStatusDeck')
+      fs.writeFileSync(deck, 'x')
+      return deck
     }
   },
   'target locked (directory in its place)': {
@@ -430,12 +437,12 @@ const FAILURES = {
       return d
     }
   },
-  'mirror module has a syntax error': { mirrorSource: 'export const = ;', makeDeck: (dir) => dir },
-  'mirror module throws while loading': { mirrorSource: "throw new Error('load failed')", makeDeck: (dir) => dir },
-  'mirror rejects': { mirrorSource: "export const mirror = () => Promise.reject(new Error('EACCES'))", makeDeck: (dir) => dir },
-  'mirror throws synchronously': { mirrorSource: "export const mirror = () => { throw Object.assign(new Error('x'), { code: 'ENOSPC' }) }", makeDeck: (dir) => dir },
-  'mirror I/O never finishes (stuck disk)': { mirrorSource: 'export const mirror = () => new Promise(() => {})', makeDeck: (dir) => dir },
-  'mirror module missing': { mirrorSource: null, makeDeck: (dir) => dir }
+  'mirror module has a syntax error': { mirrorSource: 'export const = ;', makeDeck: makeDefaultDeck },
+  'mirror module throws while loading': { mirrorSource: "throw new Error('load failed')", makeDeck: makeDefaultDeck },
+  'mirror rejects': { mirrorSource: "export const mirror = () => Promise.reject(new Error('EACCES'))", makeDeck: makeDefaultDeck },
+  'mirror throws synchronously': { mirrorSource: "export const mirror = () => { throw Object.assign(new Error('x'), { code: 'ENOSPC' }) }", makeDeck: makeDefaultDeck },
+  'mirror I/O never finishes (stuck disk)': { mirrorSource: 'export const mirror = () => new Promise(() => {})', makeDeck: makeDefaultDeck },
+  'mirror module missing': { mirrorSource: null, makeDeck: makeDefaultDeck }
 }
 
 for (const [name, spec] of Object.entries(FAILURES)) {
@@ -482,7 +489,7 @@ test('TC-L11 time isolation: the mirror adds at most its 150 ms budget after the
       const m = path.join(home, '.claude', MIRROR_NAME)
       if (mirrorSource === null) fs.rmSync(m, { force: true })
       else fs.writeFileSync(m, mirrorSource)
-      const r = spawnSync(process.execPath, [script], { env: { ...process.env, USERPROFILE: home, HOME: home, AI_STATUS_DECK_LOCAL_ROOTS: fixtureRoots(home, deck) }, encoding: 'utf8', timeout: 10_000, windowsHide: true })
+      const r = spawnSync(process.execPath, [script], { env: { ...process.env, USERPROFILE: home, HOME: home, LOCALAPPDATA: dir, AI_STATUS_DECK_LOCAL_ROOTS: fixtureRoots(home, deck) }, encoding: 'utf8', timeout: 10_000, windowsHide: true })
       assert.equal(r.status, 0)
       assert.equal(r.stdout, 'x')
       const t0 = Number(/T0 (\d+)/.exec(r.stderr)[1])
@@ -577,7 +584,7 @@ test('TC-L15 approved source runs, but an unapproved path, changed bytes, oversi
   try {
     const home = path.join(dir, 'home')
     const claude = path.join(home, '.claude')
-    const deck = path.join(dir, 'deck')
+    const deck = path.join(dir, 'AIStatusDeck')
     fs.mkdirSync(claude, { recursive: true })
     fs.mkdirSync(deck)
     fs.writeFileSync(path.join(dir, 'package.json'), '{"type":"commonjs"}')
@@ -589,7 +596,7 @@ test('TC-L15 approved source runs, but an unapproved path, changed bytes, oversi
     const roots = fixtureRoots(home, deck)
     const run = (configuration = roots) => {
       const result = spawnSync(process.execPath, [script], {
-        env: { ...process.env, AI_STATUS_DECK_LOCAL_ROOTS: configuration },
+        env: { ...process.env, USERPROFILE: home, LOCALAPPDATA: dir, AI_STATUS_DECK_LOCAL_ROOTS: configuration },
         encoding: 'utf8', timeout: 10000, windowsHide: true
       })
       assert.equal(result.status, 0)

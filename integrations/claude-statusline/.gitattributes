@@ -1,0 +1,2 @@
+# The reviewed statusline patch pins the mirror file's exact SHA-256 digest.
+ai-status-deck-usage-mirror.mjs text eol=lf

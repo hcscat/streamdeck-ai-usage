@@ -1,29 +1,34 @@
-// TC-B02..B09: the bridge worker under Orca's mock host (orca plugin test bridge).
+// TC-B02..B16: the bridge worker under Orca's mock host (orca plugin test bridge).
+// LOCALAPPDATA is pointed at a folder whose parent does not exist for the whole file, so a worker that
+// falls back to the zero-config default can never touch the real %LOCALAPPDATA%\AIStatusDeck.
+// Temp folders live under %TEMP% (the Windows system drive): other drive letters are refused (TC-Z18).
 import { afterEach, assert, hostError, mockHost, mountWorker, test } from 'orca/testing'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { execFileSync } from 'node:child_process'
 import * as main from './worker.mjs'
 import { opaqueKey, HEARTBEAT_MS } from './deck-state.mjs'
 
-const SRC = path.dirname(fileURLToPath(import.meta.url))
-const TMP = path.join(SRC, '..', '..', '.tmp')
+const TMP = fs.realpathSync.native(os.tmpdir())
 const drive = TMP[0].toUpperCase()
 const fixtureVolume = process.platform === 'win32' && /^[A-Z]$/.test(drive)
   ? execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', "(Get-Volume -DriveLetter '" + drive + "' | Where-Object DriveType -eq Fixed).Path"], { encoding: 'utf8', windowsHide: true }).trim()
   : ''
 const CAPS = ['workspace:read', 'agent:read']
+const SAFE_LOCALAPPDATA = path.join(TMP, `aisd-no-localappdata-${process.pid}`, 'missing')
+process.env.LOCALAPPDATA = SAFE_LOCALAPPDATA
 let dirs: string[] = []
 
+/** Explicit (volume GUID) deck root; LOCALAPPDATA = its parent, so it is the default deck folder (TC-Z25). */
 function outDir(create = true) {
-  fs.mkdirSync(TMP, { recursive: true })
-  const base = fs.mkdtempSync(path.join(TMP, 'bridge-'))
+  const base = fs.mkdtempSync(path.join(TMP, 'aisd-bridge-'))
   dirs.push(base)
   const dir = path.join(base, 'AIStatusDeck')
   if (create) fs.mkdirSync(dir)
   const configured = process.platform === 'win32' ? fixtureVolume + dir.slice(3) : dir
   process.env.AI_STATUS_DECK_LOCAL_ROOTS = JSON.stringify({ schema: 1, deck: configured })
+  process.env.LOCALAPPDATA = base
   return dir
 }
 
@@ -63,8 +68,22 @@ async function until(check: () => boolean, ms = 3000) {
   return check()
 }
 
+/** Zero-config run: no AI_STATUS_DECK_LOCAL_ROOTS (or the given raw value) and LOCALAPPDATA = `local`. */
+function zeroConfig(local: string | undefined, rawRoots?: string) {
+  if (rawRoots === undefined) delete process.env.AI_STATUS_DECK_LOCAL_ROOTS
+  else process.env.AI_STATUS_DECK_LOCAL_ROOTS = rawRoots
+  if (local === undefined) delete process.env.LOCALAPPDATA
+  else process.env.LOCALAPPDATA = local
+}
+function tempBase() {
+  const base = fs.mkdtempSync(path.join(TMP, 'aisd-bridge-'))
+  dirs.push(base)
+  return base
+}
+
 afterEach(() => {
   delete process.env.AI_STATUS_DECK_LOCAL_ROOTS
+  process.env.LOCALAPPDATA = SAFE_LOCALAPPDATA
   for (const d of dirs) fs.rmSync(d, { recursive: true, force: true })
   dirs = []
 })
@@ -151,18 +170,146 @@ test('TC-B04 agents.list rejection falls back to workspace status; no status and
   }
 })
 
-test('TC-B05 dry run without the output folder (the bridge never creates it); deactivate disarms timers', async () => {
-  const dir = outDir(false)
+test('TC-B05 (changed) no configuration and no LOCALAPPDATA: dry run, nothing created; deactivate disarms timers', async () => {
+  const base = tempBase()
+  zeroConfig(undefined)
+  assert.equal(main.deckDir(), null)
   const worker = await mountWorker(main, { host: host(() => ({ agents: [] })) })
   try {
     const out = (await worker.command('ai-status-bridge.refresh')) as string
     assert.match(out, /dry_run_no_folder/)
-    assert.ok(!fs.existsSync(dir))
+    assert.deepEqual(fs.readdirSync(base), [])
     assert.equal(main.__debugState()?.timer, true)
   } finally {
     await worker.deactivate()
   }
   assert.equal(main.__debugState(), null)
+})
+
+test('TC-B10 approved (volume GUID) root whose last folder is missing: the bridge creates that one folder and writes only state.json', async () => {
+  const dir = outDir(false)
+  assert.ok(!fs.existsSync(dir))
+  const worker = await mountWorker(main, { host: host(() => ({ agents: [] })) })
+  try {
+    assert.ok(await until(() => fs.existsSync(path.join(dir, 'state.json'))))
+    assert.deepEqual(fs.readdirSync(dir), ['state.json'])
+    const out = (await worker.command('ai-status-bridge.refresh')) as string
+    assert.match(out, /state\.json 기록됨/)
+  } finally {
+    await worker.deactivate()
+  }
+})
+
+test('TC-B11 zero-config: no AI_STATUS_DECK_LOCAL_ROOTS -> <LOCALAPPDATA>\\AIStatusDeck is created and state.json written', async () => {
+  const base = tempBase()
+  zeroConfig(base)
+  const dir = path.join(base, 'AIStatusDeck')
+  assert.equal(main.deckDir(), dir, 'default deck root (guard: never the real LOCALAPPDATA)')
+  const worker = await mountWorker(main, { host: host((p) => ({ agents: p.workspaceId === 'a' ? [agent('working')] : [] })) })
+  try {
+    assert.ok(await until(() => fs.existsSync(path.join(dir, 'state.json'))))
+    assert.deepEqual(fs.readdirSync(base), ['AIStatusDeck'])
+    assert.deepEqual(fs.readdirSync(dir), ['state.json'])
+    assert.equal(readState(dir).projects[0].deck_state, 'working')
+    assert.ok(!worker.logs.join('\n').includes(base), 'no local path in the log')
+  } finally {
+    await worker.deactivate()
+  }
+})
+
+test('TC-B12 zero-config with a missing LOCALAPPDATA folder: create_parent_missing, nothing created, worker keeps running', async () => {
+  const base = tempBase()
+  zeroConfig(path.join(base, 'Local'))
+  const worker = await mountWorker(main, { host: host(() => ({ agents: [] })) })
+  try {
+    const out = (await worker.command('ai-status-bridge.refresh')) as string
+    assert.match(out, /create_parent_missing/)
+    assert.deepEqual(fs.readdirSync(base), [])
+    assert.equal(main.__debugState()?.timer, true)
+  } finally {
+    await worker.deactivate()
+  }
+})
+
+test('TC-B13 a broken AI_STATUS_DECK_LOCAL_ROOTS is fail-closed: no fallback to LOCALAPPDATA', async () => {
+  const base = tempBase()
+  zeroConfig(base, '{"schema":1,"deck":')
+  assert.equal(main.deckDir(), null)
+  const worker = await mountWorker(main, { host: host(() => ({ agents: [] })) })
+  try {
+    const out = (await worker.command('ai-status-bridge.refresh')) as string
+    assert.match(out, /dry_run_no_folder/)
+    assert.deepEqual(fs.readdirSync(base), [])
+  } finally {
+    await worker.deactivate()
+  }
+})
+
+test('TC-B14 zero-config with LOCALAPPDATA behind a junction: reparse_point, nothing created', async () => {
+  const base = tempBase()
+  const real = path.join(base, 'real')
+  fs.mkdirSync(real)
+  const link = path.join(base, 'Local')
+  fs.symlinkSync(real, link, 'junction')
+  zeroConfig(link)
+  const worker = await mountWorker(main, { host: host(() => ({ agents: [] })) })
+  try {
+    const out = (await worker.command('ai-status-bridge.refresh')) as string
+    assert.match(out, /state\.json 미기록 \(reparse_point\)/)
+    assert.deepEqual(fs.readdirSync(real), [])
+  } finally {
+    await worker.deactivate()
+  }
+})
+
+/** Orca 1.4.x plugin host allowlist (`ktc`): the worker process gets only these variables. */
+const ORCA_HOST_ENV = 'PATH.HOME.USERPROFILE.USER.LOGNAME.USERNAME.LANG.LC_ALL.LC_CTYPE.TZ.TMPDIR.TEMP.TMP.XDG_RUNTIME_DIR.DBUS_SESSION_BUS_ADDRESS.SSH_AUTH_SOCK.SYSTEMROOT.SYSTEMDRIVE.WINDIR.COMSPEC.PATHEXT.PROCESSOR_ARCHITECTURE.NUMBER_OF_PROCESSORS.APPDATA.LOCALAPPDATA.ORCA_USER_DATA_PATH.NODE_EXTRA_CA_CERTS.NODE_USE_SYSTEM_CA.SSL_CERT_FILE.SSL_CERT_DIR'.split('.')
+
+test('TC-B15 Orca host reduced environment (allowlisted variables only): <LOCALAPPDATA>\AIStatusDeck is created and state.json written', async () => {
+  const base = tempBase()
+  const saved = { ...process.env }
+  const upper = new Map(Object.entries(saved).map(([k, v]) => [k.toUpperCase(), v]))
+  for (const k of Object.keys(process.env)) delete process.env[k]
+  for (const k of ORCA_HOST_ENV) {
+    const v = upper.get(k)
+    if (typeof v === 'string') process.env[k === 'SYSTEMROOT' ? 'SystemRoot' : k] = v
+  }
+  process.env.GIT_TERMINAL_PROMPT = '0'
+  process.env.ELECTRON_RUN_AS_NODE = '1'
+  process.env.LOCALAPPDATA = base
+  const dir = path.join(base, 'AIStatusDeck')
+  try {
+    assert.equal(ORCA_HOST_ENV.length, 30)
+    assert.equal(process.env.AI_STATUS_DECK_LOCAL_ROOTS, undefined)
+    assert.equal(main.deckDir(), dir)
+    const worker = await mountWorker(main, { host: host(() => ({ agents: [] })) })
+    try {
+      assert.ok(await until(() => fs.existsSync(path.join(dir, 'state.json'))))
+      assert.deepEqual(fs.readdirSync(dir), ['state.json'])
+    } finally {
+      await worker.deactivate()
+    }
+  } finally {
+    for (const k of Object.keys(process.env)) delete process.env[k]
+    Object.assign(process.env, saved)
+  }
+})
+
+test('TC-B16 an explicit deck other than <LOCALAPPDATA>\\AIStatusDeck: deck_not_default, nothing created anywhere', async () => {
+  const dir = outDir(false)
+  const base = path.dirname(dir)
+  process.env.LOCALAPPDATA = path.join(base, 'Local')
+  fs.mkdirSync(process.env.LOCALAPPDATA)
+  assert.equal(main.deckDir(), null)
+  const worker = await mountWorker(main, { host: host(() => ({ agents: [] })) })
+  try {
+    const out = (await worker.command('ai-status-bridge.refresh')) as string
+    assert.match(out, /state\.json 미기록 \(deck_not_default\)/)
+    assert.deepEqual(fs.readdirSync(base), ['Local'])
+    assert.deepEqual(fs.readdirSync(process.env.LOCALAPPDATA), [])
+  } finally {
+    await worker.deactivate()
+  }
 })
 
 test('TC-B06 a failure whose pane left the roster (or got a new session) is cleared on the next refresh', async () => {

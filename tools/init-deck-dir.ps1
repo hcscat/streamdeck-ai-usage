@@ -3,9 +3,11 @@
   Checks (default), creates and hardens (-Apply) or undoes (-Rollback) the AI Status Deck output folder.
 
 .DESCRIPTION
-  The folder %LOCALAPPDATA%\AIStatusDeck is created only by this approved install step. Neither the
-  Orca bridge nor the Claude statusline mirror creates it; both write only when it exists. This is
-  also the operating root that the Stream Deck plugin and the mirror check (PLAN 6.1/6.2).
+  Optional (advanced) step. In the zero-config install the Orca bridge creates %LOCALAPPDATA%\AIStatusDeck
+  itself (only that last folder, below a trusted existing parent; core ensureTrustedDir). This script
+  additionally hardens the folder's owner and DACL and records the change. The Claude statusline mirror
+  never creates the folder. This is also the operating root that the Stream Deck plugin and the mirror
+  check (PLAN 6.1/6.2).
 
   Rules:
     - local FIXED drive path only (no UNC, no device path, no mapped network or removable drive)

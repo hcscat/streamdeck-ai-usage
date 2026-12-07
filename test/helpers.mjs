@@ -1,11 +1,14 @@
-// Test helpers: temp directories live inside the project (.tmp/, git-ignored), never in user folders.
+// Test helpers. Temp directories live under the Windows temp folder (%TEMP%, on the system drive): the
+// boundary refuses drive letters other than the Windows system drive before any I/O (TC-Z18), so a
+// repository on another drive cannot hold fixtures. Every test removes its folder in `finally`.
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { execFileSync } from 'node:child_process'
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const TMP_ROOT = path.join(ROOT, '.tmp')
+const TMP_ROOT = fs.realpathSync.native(os.tmpdir())
 const fixtureVolumes = new Map()
 
 export function fixtureVolumePath(file) {
@@ -23,8 +26,17 @@ export function fixtureVolumePath(file) {
 }
 
 export function tempDir(prefix = 't-') {
-  fs.mkdirSync(TMP_ROOT, { recursive: true })
-  return fs.mkdtempSync(path.join(TMP_ROOT, prefix))
+  return fs.mkdtempSync(path.join(TMP_ROOT, `aisd-${prefix}`))
+}
+
+/**
+ * Old location (<repo>/.tmp, git-ignored) for PowerShell tool tests that never go through the Node
+ * boundary and copy scripts next to tools/ (relative -File paths, ACL backup/restore fixtures).
+ */
+export function repoTempDir(prefix = 't-') {
+  const base = path.join(ROOT, '.tmp')
+  fs.mkdirSync(base, { recursive: true })
+  return fs.mkdtempSync(path.join(base, prefix))
 }
 
 export function rmrf(dir) {

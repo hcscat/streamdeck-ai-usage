@@ -86,6 +86,40 @@ test('TC-X12 every PowerShell block in PHASE1_SETUP.md parses without errors (Pa
   }
 })
 
+test('TC-X20 the setup location guard accepts a bridge-only distribution and requires its manifest', { skip: !win }, () => {
+  const dir = tempDir('setup-location-')
+  try {
+    const run = () => spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', powershellBlocks()[0]], {
+      cwd: dir, encoding: 'utf8', windowsHide: true
+    }).status
+    fs.mkdirSync(path.join(dir, 'bridge'))
+    fs.copyFileSync(path.join(ROOT, 'bridge', 'orca-plugin.json'), path.join(dir, 'bridge', 'orca-plugin.json'))
+    assert.equal(run(), 0, 'no docs directory is needed when the bridge manifest is present')
+    fs.rmSync(path.join(dir, 'bridge', 'orca-plugin.json'))
+    fs.mkdirSync(path.join(dir, 'docs'))
+    fs.copyFileSync(SETUP, path.join(dir, 'docs', 'PHASE1_SETUP.md'))
+    assert.equal(run(), 1, 'the installation document does not replace the manifest')
+  } finally {
+    rmrf(dir)
+  }
+})
+
+test('TC-R12 the 63% Claude PNG and SVG samples use the same green background', { skip: !win }, () => {
+  const sample = path.join(ROOT, 'streamdeck', 'samples', 'usage-claude-5h')
+  const svg = fs.readFileSync(sample + '.svg', 'utf8')
+  assert.match(svg, /<rect[^>]*fill="#1B7A43"/)
+  const script = [
+    'Add-Type -AssemblyName System.Drawing',
+    '$bmp = [System.Drawing.Bitmap]::new($env:AI_STATUS_DECK_TEST_PNG)',
+    'try { $bmp.GetPixel(10, 72).ToArgb().ToString("X8") } finally { $bmp.Dispose() }'
+  ].join('\n')
+  const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+    env: { ...process.env, AI_STATUS_DECK_TEST_PNG: sample + '.png' }, encoding: 'utf8', windowsHide: true
+  })
+  assert.equal(r.status, 0)
+  assert.equal(r.stdout.trim(), 'FF1B7A43')
+})
+
 test('TC-X13 every external command in PHASE1_SETUP.md checks $LASTEXITCODE; rollback never overwrites the work tree', () => {
   const md = fs.readFileSync(SETUP, 'utf8')
   let commands = 0
@@ -106,9 +140,18 @@ test('TC-X13 every external command in PHASE1_SETUP.md checks $LASTEXITCODE; rol
   assert.ok(!/<[^>\n]*>/.test(powershellBlocks().join('\n').replace(/'[^'\n]*'/g, "''")), 'no unquoted <placeholder>')
 })
 
+// X14 (changed for zero-config): same assertions; the rollback moved from step 3 to advanced option C and
+// the name-persistence note from step 4 to step 2.
+const section = (md, start) => {
+  const from = md.indexOf(start)
+  assert.ok(from >= 0, `section ${start}`)
+  const next = md.slice(from + start.length).search(/^## /m)
+  return next < 0 ? md.slice(from) : md.slice(from, from + start.length + next)
+}
+
 test('TC-X14 rollback target is the previously verified build (commit 26a82da), checked before the link switches', () => {
   const md = fs.readFileSync(SETUP, 'utf8')
-  const step3 = md.slice(md.indexOf('## 3. '), md.indexOf('## 4. '))
+  const step3 = section(md, '## 고급 C. ')
   assert.match(step3, /26a82da/)
   assert.ok(step3.includes('git -C $repo archive'))
   assert.ok(!step3.includes('-LiteralPath "$repo\\streamdeck\\local.ai-status-deck.sdPlugin" -Destination'), 'never backs up the current (already Phase 1) folder')
@@ -118,8 +161,8 @@ test('TC-X14 rollback target is the previously verified build (commit 26a82da), 
   const recovery = step3.slice(link)
   assert.match(recovery, /streamdeck link \$phase1Plugin[\s\S]+streamdeck restart local\.ai-status-deck[\s\S]+throw/, 'failed Phase 0 link restores and restarts the Phase 1 plugin')
   assert.match(step3, /render-test/, 'identifies the Phase 0 build by its test action')
-  const step4 = md.slice(md.indexOf('## 4. '))
-  assert.match(step4, /메모리에서만/, 'states how long the latest name persists')
+  const step2 = section(md, '## 2. ')
+  assert.match(step2, /메모리에서만/, 'states how long the latest name persists')
 })
 
 // ---------- I09: one settings writer ----------
@@ -257,13 +300,13 @@ test('TC-I12 a failed send keeps the cache empty, so the same items are sent aga
 
 // ---------- R11: rounding boundaries ----------
 
-test('TC-R11 colour uses the displayed (rounded) remaining %: 29.5 -> 29 red, 29.51 -> 30 yellow, 69.5 -> 69 yellow, 69.51 -> 70 green', () => {
+test('TC-R11 (changed) colour uses the displayed (rounded) remaining %: 19.5 -> 19 red, 19.51 -> 20 yellow, 50.5 -> 50 yellow, 50.51 -> 51 green', () => {
   const NOW = Date.UTC(2026, 11, 6, 3, 0, 0)
   const cases = [
-    [29.5, '29%', '#C92A2A'],
-    [29.51, '30%', '#EAB308'],
-    [69.5, '69%', '#EAB308'],
-    [69.51, '70%', '#1B7A43']
+    [19.5, '19%', '#C92A2A'],
+    [19.51, '20%', '#EAB308'],
+    [50.5, '50%', '#EAB308'],
+    [50.51, '51%', '#1B7A43']
   ]
   for (const [remaining, shown, bg] of cases) {
     const usage = normalizeWindow({ used_pct: 100 - remaining, resets_at: NOW + 2 * HOUR, captured_at: NOW - MIN }, '5h', NOW)

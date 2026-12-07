@@ -8,7 +8,7 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
-import { tempDir, rmrf, ROOT } from './helpers.mjs'
+import { repoTempDir as tempDir, rmrf, ROOT } from './helpers.mjs'
 
 const win = process.platform === 'win32'
 const PS = (script, args) => {

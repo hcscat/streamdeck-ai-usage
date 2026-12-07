@@ -1,6 +1,10 @@
 ﻿# Phase 0: PNG twins of the Korean SVG samples (rendered by Windows GDI+, Malgun Gothic) and the
 # manifest icons. Uses only System.Drawing shipped with Windows; installs nothing.
-# Usage: powershell -NoProfile -ExecutionPolicy Bypass -File tools/gen-png-samples.ps1
+# Usage: powershell -NoProfile -File tools/gen-png-samples.ps1 [-Sample usage-claude-5h]
+param(
+  [ValidateSet('project-attention', 'usage-claude-5h', 'usage-reset')]
+  [string]$Sample
+)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 $root = Split-Path -Parent $PSScriptRoot
@@ -22,8 +26,8 @@ function New-Key([int]$size, [string]$bg, [object[]]$lines, [string]$border, [ob
   $g.FillPath((New-Object System.Drawing.SolidBrush ([System.Drawing.ColorTranslator]::FromHtml($bg))), $path)
   if ($border) { $g.DrawPath((New-Object System.Drawing.Pen ([System.Drawing.ColorTranslator]::FromHtml($border)), (6 * $s)), $path) }
   if ($bar) {
-    $g.FillRectangle((New-Object System.Drawing.SolidBrush ([System.Drawing.ColorTranslator]::FromHtml('#495057'))), 14 * $s, 110 * $s, 116 * $s, 6 * $s)
-    $g.FillRectangle((New-Object System.Drawing.SolidBrush ([System.Drawing.ColorTranslator]::FromHtml($bar.color))), 14 * $s, 110 * $s, 116 * $s * $bar.pct / 100, 6 * $s)
+    $g.FillRectangle((New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(77, 255, 255, 255))), 14 * $s, 106 * $s, 116 * $s, 10 * $s)
+    $g.FillRectangle((New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::White)), 14 * $s, 106 * $s, 116 * $s * $bar.pct / 100, 10 * $s)
   }
   $fmt = New-Object System.Drawing.StringFormat
   $fmt.Alignment = 'Center'
@@ -42,15 +46,20 @@ function L($y, $size, $color, $text) { @{ y = $y; size = $size; color = $color; 
 
 $samples = [ordered]@{
   'project-attention' = @{ bg = '#E8590C'; border = '#FFFFFF'; lines = @((L 44 26 '#FFFFFF' '웹앱'), (L 88 30 '#FFFFFF' '확인필요'), (L 126 18 '#CED4DA' '작업 1 · 확인 1')) }
-  'usage-claude-5h'   = @{ bg = '#111418'; bar = @{ pct = 63; color = '#2F9E44' }; lines = @((L 30 20 '#CED4DA' 'Claude 5h'), (L 80 40 '#FFFFFF' '63%'), (L 104 16 '#CED4DA' '남음'), (L 136 16 '#CED4DA' '2h 15m')) }
+  'usage-claude-5h'   = @{ bg = '#1B7A43'; bar = @{ pct = 63 }; lines = @((L 30 20 '#FFFFFF' 'Claude 5h'), (L 78 40 '#FFFFFF' '63%'), (L 99 16 '#FFFFFF' '남음'), (L 136 16 '#FFFFFF' '2h 15m')) }
   'usage-reset'       = @{ bg = '#111418'; lines = @((L 30 20 '#CED4DA' 'Gemini 5h'), (L 80 30 '#FFFFFF' '리셋됨'), (L 136 16 '#CED4DA' '갱신 대기')) }
 }
 foreach ($dir in $outs) { New-Item -ItemType Directory -Force $dir | Out-Null }
 foreach ($name in $samples.Keys) {
+  if ($Sample -and $name -ne $Sample) { continue }
   $spec = $samples[$name]
   $bmp = New-Key 144 $spec.bg $spec.lines $spec.border $spec.bar
   foreach ($dir in $outs) { $bmp.Save((Join-Path $dir "$name.png"), [System.Drawing.Imaging.ImageFormat]::Png) }
   $bmp.Dispose()
+}
+if ($Sample) {
+  Write-Output "wrote $Sample.png"
+  return
 }
 
 # Manifest images, per the Stream Deck SDK image guidelines:

@@ -8,10 +8,13 @@
 //
 // Never throws, never prints, no network, no child processes, and no synchronous file-system call at
 // all (fs.promises only), so nothing here can hold the caller's event loop past its budget.
-// Boundary: the folder must already exist (created by the install step, never here), be on a local
-// drive, every ancestor from the drive root must be a real folder (lstat first, then realpath; a
-// mapped network drive resolves to \\server\share and is refused). The previous file is read on the
-// same open handle, size-capped, identity-checked (bigint file id) and rebuilt field by field.
+// Boundary: the folder must already exist (created by the Orca bridge or the install step, never here),
+// be a local drive path on the Windows system drive (SystemDrive/SystemRoot/windir values that exist
+// must agree; any other letter is refused before the first I/O), every ancestor from the drive root
+// must be a real folder (lstat first; the drive root on the volume of SystemRoot; then realpath: a mapped
+// network drive resolves to \\server\share and is refused). The DACL is not read (no child process):
+// the default %LOCALAPPDATA% profile ACL is trusted, tools/init-deck-dir.ps1 is the optional hardening.
+// The previous file is read on the same open handle, size-capped, identity-checked (bigint file id) and rebuilt field by field.
 //
 // Cut-off runs: if the process exits mid-write, the previous snapshot is intact (rename is atomic)
 // and only this mirror's own temp file may remain; any run sweeps such temp files older than 10 min.
@@ -34,7 +37,35 @@ const finite = (v) => typeof v === 'number' && Number.isFinite(v)
 
 /** Lexical check before any I/O: local drive paths only. */
 const pinnedVolume = /^\\\\\?\\Volume\{[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\}\\/i
-function lexicallySafe(p) {
+const SYSTEM_PATH = /^([A-Za-z]):\\(?:[^\\/:*?"<>|\x00-\x1f]+\\)*[^\\/:*?"<>|\x00-\x1f]+\\?$/
+
+/** The Windows system drive letter from the SystemDrive/SystemRoot/windir values that exist, or null. */
+function systemDriveOf(env) {
+  let letter = null
+  for (const key of Object.keys(env || {})) {
+    const name = key.toLowerCase()
+    if (name !== 'systemdrive' && name !== 'systemroot' && name !== 'windir') continue
+    const v = env[key]
+    if (v === undefined || v === '') continue
+    const m = typeof v === 'string' && v.length <= 260 ? (name === 'systemdrive' ? /^([A-Za-z]):$/ : SYSTEM_PATH).exec(v) : null
+    if (!m || v.split('\\').some((part) => part === '.' || part === '..')) return null
+    if (letter !== null && letter !== m[1].toUpperCase()) return null
+    letter = m[1].toUpperCase()
+  }
+  return letter
+}
+
+/** SystemRoot (or windir) on the system drive, for the volume confirmation. */
+function systemRootOf(env, letter) {
+  for (const key of Object.keys(env || {})) {
+    const name = key.toLowerCase()
+    const v = env[key]
+    if ((name === 'systemroot' || name === 'windir') && typeof v === 'string' && v && v[0].toUpperCase() === letter) return v.replace(/\\+$/, '')
+  }
+  return null
+}
+
+function lexicallySafe(p, env) {
   if (typeof p !== 'string' || p.length === 0 || p.length > 1024 || p.includes('\0')) return false
   const pinned = process.platform === 'win32' ? pinnedVolume.exec(p) : null
   if (pinned) {
@@ -42,19 +73,31 @@ function lexicallySafe(p) {
     return p.slice(pinned[0].length).split('\\').every((part) => part && !unsafe.test(part))
   }
   if (/^[\\/]{2}/.test(p)) return false
-  if (process.platform === 'win32') return /^[A-Za-z]:[\\/]/.test(p)
+  if (process.platform === 'win32') return /^[A-Za-z]:[\\/]/.test(p) && p[0].toUpperCase() === systemDriveOf(env)
   return path.isAbsolute(p)
 }
 
 const samePath = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b)
 
 /** 'ok' | 'unsafe_path' | 'no_folder' */
-async function checkFolder(fs, dir) {
-  if (!lexicallySafe(dir)) return 'unsafe_path'
+async function checkFolder(fs, dir, env) {
+  if (!lexicallySafe(dir, env)) return 'unsafe_path'
   const base = path.resolve(dir)
   const drive = path.parse(base).root
   let cur = drive
   const pinned = pinnedVolume.test(base)
+  let sysDev = null
+  if (!pinned && process.platform === 'win32') {
+    const sysRoot = systemRootOf(env, systemDriveOf(env))
+    if (sysRoot === null) return 'unsafe_path'
+    try {
+      const sys = await fs.promises.lstat(sysRoot)
+      if (sys.isSymbolicLink() || !sys.isDirectory() || !Number.isInteger(sys.dev) || sys.dev === 0) return 'unsafe_path'
+      sysDev = sys.dev
+    } catch {
+      return 'unsafe_path'
+    }
+  }
   const chain = pinned ? [] : [drive]
   for (const part of path.relative(drive, base).split(path.sep).filter(Boolean)) chain.push((cur = path.join(cur, part)))
   for (const p of chain) {
@@ -65,6 +108,7 @@ async function checkFolder(fs, dir) {
       return e && e.code === 'ENOENT' ? 'no_folder' : 'unsafe_path'
     }
     if (st.isSymbolicLink() || !st.isDirectory()) return 'unsafe_path'
+    if (p === drive && sysDev !== null && sysDev !== st.dev) return 'unsafe_path'
   }
   if (pinned) return 'ok'
   let real
@@ -195,7 +239,7 @@ async function sweepTemps(fs, dir) {
 
 /**
  * @param {object|string|undefined} input  the parsed statusLine payload (or its JSON text)
- * @param {{dir?: string, now?: number, budgetMs?: number, fs?: typeof fsDefault}} [opts]
+ * @param {{dir?: string, now?: number, budgetMs?: number, fs?: typeof fsDefault, env?: Record<string, string | undefined>}} [opts]
  * @returns {Promise<{wrote: boolean, reason: string}>}
  */
 export async function mirror(input, opts) {
@@ -226,7 +270,7 @@ export async function mirror(input, opts) {
     if (!fresh['5h'] && !fresh['7d']) return { wrote: false, reason: 'no_rate_limits' }
 
     const dir = o.dir
-    const folder = await checkFolder(fs, dir)
+    const folder = await checkFolder(fs, dir, o.env || process.env)
     if (folder !== 'ok') return { wrote: false, reason: folder }
     const base = path.resolve(dir)
     const file = path.join(base, FILE_NAME)

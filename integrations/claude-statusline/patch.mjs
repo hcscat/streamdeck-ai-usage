@@ -17,7 +17,7 @@ import fs from 'node:fs'
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { isPinnedVolumePath } from '../../core/atomic-file.mjs'
+import { directoryVolume, isPinnedVolumePath, sameWindowsDeckDirectory, windowsSystemLocation } from '../../core/atomic-file.mjs'
 
 export const PATCH_MARKER = 'AI Status Deck: fail-open local usage mirror'
 
@@ -28,18 +28,60 @@ const ANCHORS = [
 ]
 const MIRROR_NAME = 'ai-status-deck-usage-mirror.mjs'
 const reviewDigest = createHash('sha256').update(fs.readFileSync(new URL(MIRROR_NAME, import.meta.url))).digest('hex')
-const RESERVED = ['mirrorUsageForDeck', 'isPinnedVolumePath', 'readDeckMirrorSource', 'DECK_MIRROR_SHA256', 'DECK_MIRROR_BUDGET_MS']
+const MIRROR_HELPERS = [isPinnedVolumePath, windowsSystemLocation, directoryVolume, sameWindowsDeckDirectory,
+  mirrorEnv, defaultMirrorRoot, defaultMirrorRoots, trustedMirrorFolder, readDeckMirrorSource]
+const RESERVED = ['mirrorUsageForDeck', ...MIRROR_HELPERS.map((fn) => fn.name), 'DECK_MIRROR_SHA256', 'DECK_MIRROR_BUDGET_MS']
 
-// This function is included verbatim in the installed statusline. It uses only its arguments and
-// the approved-volume predicate, which is included with it.
-async function readDeckMirrorSource(fsp, path, root) {
-  const volume = path.parse(root).root;
-  let dir = volume;
-  for (const part of root.slice(volume.length).split(path.sep)) {
-    dir = path.join(dir, part);
-    const stat = await fsp.lstat(dir);
-    if (!stat.isDirectory() || stat.isSymbolicLink()) return;
+function mirrorEnv(env, name) {
+  const keys = Object.keys(env ?? {}).filter((key) => key.toLowerCase() === name.toLowerCase())
+  return keys.length === 1 ? env[keys[0]] : undefined
+}
+
+function defaultMirrorRoot(base, leaf, system) {
+  if (!system?.root || typeof base !== 'string' || base.length > 1024 || /[\x00-\x1f*?"<>|]/.test(base) || !/^[A-Za-z]:[\\/]/.test(base)) return null
+  if (base[0].toUpperCase() !== system.letter) return null
+  const parts = base.slice(3).split(/[\\/]+/).filter(Boolean)
+  if (!parts.length || parts.some((part) => part === '.' || part === '..' || part.includes(':'))) return null
+  return base.slice(0, 2) + '\\' + parts.join('\\') + '\\' + leaf
+}
+
+/**
+ * Zero-config roots of the installed statusline: { claude: <USERPROFILE>\.claude, deck:
+ * <LOCALAPPDATA>\AIStatusDeck } when AI_STATUS_DECK_LOCAL_ROOTS is unset or blank, else null (a set value
+ * goes through the volume GUID rule, a broken one is fail-closed). Lexical only: both bases must be
+ * drive paths on the Windows system drive (SystemDrive/SystemRoot/windir values that exist agree),
+ * with a SystemRoot or windir, without `.`/`..` segments and not a drive root.
+ */
+export function defaultMirrorRoots(env) {
+  const config = mirrorEnv(env, 'AI_STATUS_DECK_LOCAL_ROOTS')
+  if (config !== undefined && (typeof config !== 'string' || config.trim() !== '')) return null
+  const system = windowsSystemLocation(env)
+  const claude = defaultMirrorRoot(mirrorEnv(env, 'USERPROFILE'), '.claude', system)
+  const deck = defaultMirrorRoot(mirrorEnv(env, 'LOCALAPPDATA'), 'AIStatusDeck', system)
+  return claude && deck ? { claude, deck } : null
+}
+
+async function trustedMirrorFolder(fsp, path, root, system) {
+  const volume = path.parse(root).root
+  const pinned = isPinnedVolumePath(root)
+  if (!pinned) {
+    if (!system?.root || root[0].toUpperCase() !== system.letter) return
+    const dev = directoryVolume(await fsp.lstat(system.root))
+    if (dev === null || directoryVolume(await fsp.lstat(volume)) !== dev) return
   }
+  let dir = volume
+  let stat
+  for (const part of root.slice(volume.length).split(path.sep)) {
+    dir = path.join(dir, part)
+    stat = await fsp.lstat(dir, { bigint: true })
+    if (!stat.isDirectory() || stat.isSymbolicLink()) return
+  }
+  if (!pinned && (await fsp.realpath(root)).toLowerCase() !== root.toLowerCase()) return
+  return stat
+}
+
+async function readDeckMirrorSource(fsp, path, root, system) {
+  if (!(await trustedMirrorFolder(fsp, path, root, system))) return
   const file = path.join(root, 'ai-status-deck-usage-mirror.mjs');
   const before = await fsp.lstat(file, { bigint: true });
   if (!before.isFile() || before.isSymbolicLink() || before.ino === 0n || before.size <= 0n || before.size > 262144n) return;
@@ -65,8 +107,7 @@ const BLOCK = [
   '// Reads and verifies the installed mirror before executing it.',
   `const DECK_MIRROR_SHA256 = '${reviewDigest}';`,
   'const DECK_MIRROR_BUDGET_MS = 150;',
-  ...isPinnedVolumePath.toString().split(/\r?\n/),
-  ...readDeckMirrorSource.toString().split(/\r?\n/),
+  ...MIRROR_HELPERS.flatMap((fn) => fn.toString().split(/\r?\n/)),
   'function mirrorUsageForDeck(data) {',
   '  const budget = new Promise((r) => setTimeout(r, DECK_MIRROR_BUDGET_MS));',
   '  const work = Promise.resolve().then(async () => {',
@@ -76,11 +117,22 @@ const BLOCK = [
   '      if (Number.isFinite(w?.used_percentage) && Number.isFinite(w?.resets_at)) rate_limits[name] = { used_percentage: w.used_percentage, resets_at: w.resets_at };',
   '    }',
   '    if (!Object.keys(rate_limits).length) return;',
-  '    const config = process.env.AI_STATUS_DECK_LOCAL_ROOTS;',
-  '    if (!config || config.length > 8192) return;',
-  '    const roots = JSON.parse(config);',
-  '    if (roots?.schema !== 1 || !isPinnedVolumePath(roots.claude) || !isPinnedVolumePath(roots.deck)) return;',
-  '    const src = await readDeckMirrorSource(fs.promises, path, roots.claude);',
+  '    const system = windowsSystemLocation(process.env);',
+  '    let roots = defaultMirrorRoots(process.env);',
+  '    if (!roots) {',
+  '      const config = process.env.AI_STATUS_DECK_LOCAL_ROOTS;',
+  '      if (!config || config.length > 8192) return;',
+  '      roots = JSON.parse(config);',
+  '      if (roots?.schema !== 1 || !isPinnedVolumePath(roots.claude) || !isPinnedVolumePath(roots.deck)) return;',
+  '      if (process.env.LOCALAPPDATA !== undefined) {',
+  "        const expected = defaultMirrorRoot(process.env.LOCALAPPDATA, 'AIStatusDeck', system);",
+  '        if (!expected || roots.deck.slice(path.parse(roots.deck).root.length).toLowerCase() !== expected.slice(3).toLowerCase()) return;',
+  '        const left = await trustedMirrorFolder(fs.promises, path, expected, system);',
+  '        const right = await trustedMirrorFolder(fs.promises, path, roots.deck, system);',
+  '        if (!left || !right || !sameWindowsDeckDirectory(expected, await fs.promises.realpath(roots.deck), left, right)) return;',
+  '      }',
+  '    }',
+  '    const src = await readDeckMirrorSource(fs.promises, path, roots.claude, system);',
   "    if (!src || require('node:crypto').createHash('sha256').update(src).digest('hex') !== DECK_MIRROR_SHA256) return;",
   "    const m = await import('data:text/javascript;base64,' + src.toString('base64'));",
   '    await m.mirror({ rate_limits }, { dir: roots.deck, budgetMs: DECK_MIRROR_BUDGET_MS });',
