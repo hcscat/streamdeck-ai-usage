@@ -47,7 +47,7 @@
 | ID | 시나리오 | 기대 결과 |
 |---|---|---|
 | UR01 | 링 기하 | `rx="18"`, 트랙 `circle cx=72 cy=56 r=40.25 stroke-width=13.5`, 진행 호 `rotate(-90 72 56)`, 메달리온 `r=34.5 fill=#12151d` |
-| UR02 | 공식 아이콘 | provider별 지정 path 그대로(Claude `#D97757` nonzero, ChatGPT `#FFFFFF` evenodd, Gemini `#3186FF` + 3 그라데이션 지정 좌표·offset 0.46), 46px, `viewBox="0 0 24 24"`, `href`·`<image`·`http` 없음 |
+| UR02 | 공식 아이콘 | provider별 지정 path와 기하가 같은 정규화 path(Claude `#D97757` nonzero, ChatGPT `#FFFFFF` evenodd, Gemini `#3186FF` + 3 그라데이션 지정 좌표·offset 0.46, 24×24 아이콘 좌표계 `userSpaceOnUse`), 46px = `<g transform="translate(49 33) scale(1.9166666666666667)">`, `href`·`<image`·`http` 없음 |
 | UR03 | 하단 1줄 | `y=131` `font-size=21` bold: `5H 1h 49m`, `7D 3d 2h`, `5H <1m`, 값 없음 `5H --`. `%`·한글·모델명 없음 |
 | UR04 | 진행 호 | 잔여 모드=잔여 %, 사용 모드=사용 %. `0<pct<100`이고 비-Stale일 때만 `stroke-linecap="round"`, 100%는 전체 원, 0%는 호 없음 |
 | UR05 | E1 | 배경 Claude `#231612`·ChatGPT `#10201d`·Gemini `#131a2e` + 얇은 테두리, 링 신호등색(녹·노·빨) |
@@ -59,6 +59,7 @@
 | UR11 | 깜빡임 OFF 프레임 | 배경 `#0f172a`, 상태색 8px 외곽 테두리, 링·아이콘·시간 유지 |
 | UR12 | 대비 | 모든 스타일·구간·OFF에서 텍스트/배경 ≥ 4.5:1 |
 | UR13 | 해시 | 같은 입력 같은 해시, 분 단위 미만 변화는 같은 해시 |
+| UR15 | Qt6Svg 호환 구조(버그 A 회귀: Stream Deck 7.6.1의 Qt6Svg 6.11.1은 `QTBUG-121981`로 중첩 `<svg>`와 그 하위를 그리지 않음) | 모든 provider·E1/E2/E3·구간·Stale·리셋·none·OFF·창·모드 조합에서 `<svg` 태그 정확히 1개(루트), 허용 요소만 사용, `<defs>`는 루트 직속 최대 1개(Gemini만 3 그라데이션), 아이콘은 루트 직속 `<g transform>` 1개 안의 `<path>`(Claude 1·ChatGPT 1·Gemini 4), 모든 `url(#id)`가 루트 `<defs>`의 그라데이션으로 해석됨, 아이콘 `d`는 절대 명령 `M L C A Z`·단일 공백 구분·arc 플래그 독립 토큰·지수 표기 없음이고 공식 path와 끝점·제어점 오차 ≤ 0.001 |
 
 ## UB. 경계·설정 (M3)
 
@@ -127,6 +128,13 @@
 
 - 통과 2건: UR12(기존 렌더러에서도 대비 조건 충족), X12(기존 설치 가이드의 PowerShell 블록 파싱).
 - 실패 원인: `core/deck-dir.mjs`·`core/usage-bands.mjs`·`core/usage-alert.mjs`·`tools/inspect-pack.mjs` 없음(`ERR_MODULE_NOT_FOUND`), `createUsageRefresher is not a function`, 기존 렌더러의 링·아이콘·하단 텍스트 불일치, 브리지·프로젝트 파일과 스크립트 잔존, manifest·`.gitattributes`·PI·동봉 statusLine·문서·샘플 미반영.
+
+## 버그 A 회귀 기록 (중앙 아이콘 미표시)
+
+- 원인: `core/render.mjs`가 아이콘을 중첩 `<svg x y width height viewBox>`로 감쌌고, Stream Deck 7.6.1의 Qt6Svg 6.11.1은 `QTBUG-121981`(Qt 커밋 `b2d9b36`)로 중첩 `<svg>`와 하위 요소를 건너뜀. 6개 키 모두 메달리온만 표시.
+- 수정: 아이콘을 루트 직속 `<g transform="translate(49 33) scale(46/24)">`로 배치, Gemini 그라데이션 `<defs>`를 루트 직속으로 이동, 공식 path는 원본을 보존한 채 렌더 시 절대·공백 구분 형식으로 정규화.
+- Red: `node --test test/usage-only.test.mjs` tests 60, pass 56, fail 4(UR02·UR10·UR11·UR15: `<svg` 2개, 아이콘 `<g>` 없음). Green 결과는 작업 보고서에 첨부.
+- Qt 실측(수동): Stream Deck 동봉 Qt 6.11.1 `QSvgRenderer`로 샘플을 렌더. 수정 전은 아이콘 영역이 메달리온 단색, 수정 후 3종 아이콘 표시. 아이콘 46px 영역에서 headless Chromium과 평균 차이 ≤ 2.7/255, Gemini 그라데이션 탐침 5점 차이 ≤ 1/255(그라데이션 층 제거 대조군은 17% 픽셀 불일치). `userSpaceOnUse`는 `<g transform>` 안 24×24 아이콘 좌표계로 해석되어 유지.
 
 ## Green 기록
 

@@ -355,6 +355,108 @@ const arcOf = (svg) => /<(path|circle) [^>]*class="arc"[^>]*\/>/.exec(svg)?.[0] 
 const trackOf = (svg) => /<circle [^>]*class="track"[^>]*\/>/.exec(svg)?.[0] ?? null
 const attr = (el, name) => new RegExp(`\\b${name}="([^"]*)"`).exec(el ?? '')?.[1]
 
+// Independent SVG path reader: every segment as absolute M/L/C/A/Z numbers (H/V -> L), arc flags as single
+// characters. Used to prove the renderer's normalized icon paths keep the official geometry.
+function absoluteSegments(d) {
+  const ARGS = { M: 2, L: 2, H: 1, V: 1, C: 6, A: 7, Z: 0 }
+  const out = []
+  let i = 0, cmd = '', x = 0, y = 0, sx = 0, sy = 0
+  const skip = () => { while (i < d.length && /[\s,]/.test(d[i])) i++ }
+  const number = () => {
+    skip()
+    const m = /[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/y
+    m.lastIndex = i
+    const r = m.exec(d)
+    assert.ok(r, `number at ${i} in ${d.slice(i, i + 12)}`)
+    i = m.lastIndex
+    return Number(r[0])
+  }
+  const flag = () => { skip(); assert.match(d[i], /[01]/, `arc flag at ${i}`); return Number(d[i++]) }
+  while (true) {
+    skip()
+    if (i >= d.length) break
+    if (/[A-Za-z]/.test(d[i])) cmd = d[i++]
+    else assert.ok(cmd && !/[Zz]/.test(cmd), `implicit command at ${i}`)
+    const up = cmd.toUpperCase()
+    assert.ok(up in ARGS, `supported command ${cmd}`)
+    const rel = cmd !== up
+    const ox = rel ? x : 0, oy = rel ? y : 0
+    if (up === 'Z') { out.push(['Z']); x = sx; y = sy; continue }
+    if (up === 'M') { x = ox + number(); y = oy + number(); sx = x; sy = y; out.push(['M', x, y]); cmd = rel ? 'l' : 'L'; continue }
+    if (up === 'L') { x = ox + number(); y = oy + number(); out.push(['L', x, y]); continue }
+    if (up === 'H') { x = ox + number(); out.push(['L', x, y]); continue }
+    if (up === 'V') { y = oy + number(); out.push(['L', x, y]); continue }
+    if (up === 'C') {
+      const c = [ox + number(), oy + number(), ox + number(), oy + number(), ox + number(), oy + number()]
+      x = c[4]; y = c[5]; out.push(['C', ...c]); continue
+    }
+    const a = [number(), number(), number(), flag(), flag()]
+    x = ox + number(); y = oy + number(); out.push(['A', ...a, x, y])
+  }
+  return out
+}
+// Normalized form the renderer must emit for Qt6Svg: absolute M/L/C/A/Z only, one space between tokens,
+// every command letter explicit, arc flags as their own token, plain decimals (no exponent, no "-0").
+function assertQtSafePath(d, official, label) {
+  const tokens = d.split(' ')
+  const ARGS = { M: 2, L: 2, C: 6, A: 7, Z: 0 }
+  let k = 0
+  assert.equal(tokens[0], 'M', `${label}: starts with M`)
+  while (k < tokens.length) {
+    const c = tokens[k++]
+    assert.ok(c in ARGS, `${label}: command token "${c}"`)
+    for (let n = 0; n < ARGS[c]; n++, k++) {
+      const t = tokens[k]
+      if (c === 'A' && (n === 3 || n === 4)) assert.match(t, /^[01]$/, `${label}: arc flag "${t}"`)
+      else assert.match(t ?? '', /^-?(0|[1-9]\d*)(\.\d*[1-9])?$/, `${label}: number "${t}"`)
+      assert.notEqual(t, '-0', `${label}: no -0`)
+    }
+  }
+  const got = absoluteSegments(d)
+  const want = absoluteSegments(official)
+  assert.equal(got.length, want.length, `${label}: segment count`)
+  for (let s = 0; s < want.length; s++) {
+    assert.equal(got[s][0], want[s][0], `${label}: segment ${s} command`)
+    for (let n = 1; n < want[s].length; n++) assert.ok(Math.abs(got[s][n] - want[s][n]) <= 0.001, `${label}: segment ${s} value ${n}: ${got[s][n]} vs ${want[s][n]}`)
+  }
+}
+// Minimal element tree of the renderer output (attributes kept as raw strings).
+function svgTree(svg) {
+  const re = /<(\/?)([A-Za-z][\w-]*)((?:\s+[\w:-]+="[^"]*")*)\s*(\/?)>|([^<]+)/gy
+  const root = { name: '#doc', attrs: '', children: [], parent: null }
+  let cur = root, m
+  while (re.lastIndex < svg.length && (m = re.exec(svg))) {
+    if (m[5] !== undefined) { assert.equal(cur.name, 'text', `text content only inside <text>: ${m[5]}`); continue }
+    if (m[1]) { assert.equal(cur.name, m[2], `closing </${m[2]}>`); cur = cur.parent; continue }
+    const el = { name: m[2], attrs: m[3], children: [], parent: cur }
+    cur.children.push(el)
+    if (!m[4]) cur = el
+  }
+  assert.equal(re.lastIndex, svg.length, 'whole document parsed')
+  assert.equal(cur, root, 'all elements closed')
+  assert.equal(root.children.length, 1, 'one root element')
+  return root.children[0]
+}
+const walk = (el, f) => { f(el); for (const c of el.children) walk(c, f) }
+const OFFICIAL = { claude: CLAUDE_D, codex: CODEX_D, gemini: GEMINI_D }
+/** The icon <path> elements: children of the root-level <g transform> group. */
+function iconPathsOf(svg) {
+  const groups = svgTree(svg).children.filter((c) => c.name === 'g')
+  assert.equal(groups.length, 1, 'one icon group under the root')
+  assert.equal(attr(groups[0].attrs, 'transform'), ICON_TRANSFORM)
+  return groups[0].children.map((p) => {
+    assert.equal(p.name, 'path', 'icon group holds only paths')
+    return { d: attr(p.attrs, 'd'), fill: attr(p.attrs, 'fill'), rule: attr(p.attrs, 'fill-rule') }
+  })
+}
+const ICON_TRANSFORM = `translate(49 33) scale(${46 / 24})`
+const hasIcon = (svg, provider) => {
+  const paths = iconPathsOf(svg)
+  assert.ok(paths.length > 0, 'icon paths')
+  for (const p of paths) assertQtSafePath(p.d, OFFICIAL[provider], provider)
+  return true
+}
+
 test('TC-UR01 ring geometry: 144 canvas rx 18, R 40.25 / 13.5 stroke from 12 o\'clock, dark medallion r 34.5', async () => {
   const { key } = await renderer()
   const svg = key()
@@ -373,18 +475,24 @@ test('TC-UR02 official icons: exact 24x24 paths, colours and fill rules, 46 px, 
   const { key, ICONS } = await renderer()
   assert.ok(ICONS, 'ICONS exported')
   const claude = key({ provider: 'claude' })
-  assert.ok(claude.includes(`<path d="${CLAUDE_D}" fill="#D97757" fill-rule="nonzero"/>`), 'Claude path')
+  const [cp, ...cRest] = iconPathsOf(claude)
+  assert.deepEqual([cp.fill, cp.rule, cRest.length], ['#D97757', 'nonzero', 0], 'Claude path')
+  assertQtSafePath(cp.d, CLAUDE_D, 'claude')
   const codex = key({ provider: 'codex' })
-  assert.ok(codex.includes(`<path d="${CODEX_D}" fill="#FFFFFF" fill-rule="evenodd"/>`), 'ChatGPT path')
+  const [xp, ...xRest] = iconPathsOf(codex)
+  assert.deepEqual([xp.fill, xp.rule, xRest.length], ['#FFFFFF', 'evenodd', 0], 'ChatGPT path')
+  assertQtSafePath(xp.d, CODEX_D, 'codex')
   const gem = key({ provider: 'gemini' })
-  assert.ok(gem.includes(`<path d="${GEMINI_D}" fill="#3186FF"/>`), 'Gemini base path')
-  assert.equal([...gem.matchAll(new RegExp(`<path d="${GEMINI_D.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}" fill="url\\(#gem-\\d\\)"/>`, 'g'))].length, 3, 'three gradient layers')
+  const gp = iconPathsOf(gem)
+  assert.deepEqual(gp.map((p) => [p.fill, p.rule]), [['#3186FF', undefined], ['url(#gem-0)', undefined], ['url(#gem-1)', undefined], ['url(#gem-2)', undefined]], 'Gemini base + three gradient layers')
+  for (const p of gp) assertQtSafePath(p.d, GEMINI_D, 'gemini')
   for (const [x1, y1, x2, y2, color, offset] of [['7', '15.5', '11', '12', '#08B962', '1'], ['8', '5.5', '11.5', '11', '#F94543', '1'], ['3.5', '13.5', '17.5', '12', '#FABC12', '0.46']]) {
     const re = new RegExp(`<linearGradient id="gem-\\d" gradientUnits="userSpaceOnUse" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"><stop offset="0" stop-color="${color}"/><stop offset="${offset}" stop-color="${color}" stop-opacity="0"/></linearGradient>`)
     assert.match(gem, re, `${color} gradient`)
   }
   for (const svg of [claude, codex, gem]) {
-    assert.match(svg, /<svg x="49" y="33" width="46" height="46" viewBox="0 0 24 24">/)
+    assert.equal(svg.match(/<svg\b/g).length, 1, 'no nested <svg> (Qt6Svg 6.11.1 skips it: QTBUG-121981)')
+    assert.ok(svg.includes(`<g transform="${ICON_TRANSFORM}">`), '46 px icon box at 49,33')
     const body = svg.replace(' xmlns="http://www.w3.org/2000/svg"', '')
     assert.ok(!/https?:|href|<image|@import|<script/i.test(body), 'no external reference')
   }
@@ -489,6 +597,49 @@ test('TC-UR09 stale: dashed ring (10 6) on the ring itself, no outer dashed bord
   assert.ok(!/stroke-dasharray/.test(key()), 'fresh value is solid')
 })
 
+test('TC-UR15 Qt6Svg-safe structure: one <svg>, root-level <defs> and icon <g>, normalized official paths for every key', async () => {
+  const { key, w, normalizeWindow } = await renderer()
+  const ALLOWED = new Set(['svg', 'defs', 'linearGradient', 'stop', 'rect', 'circle', 'path', 'g', 'text'])
+  const usages = [w(37), w(62), w(88), w(37, { captured_at: NOW - 45 * MIN }), w(80, { resets_at: NOW - MIN }), normalizeWindow(null, '5h', NOW), null]
+  const PATHS = { claude: 1, codex: 1, gemini: 4 }
+  let n = 0
+  for (const provider of ['claude', 'codex', 'gemini']) {
+    for (const style of [{}, { bgStyle: 'e2' }, { trafficBg: true }, { bgStyle: 'e2', trafficBg: true }]) {
+      for (const frame of ['steady', 'off']) {
+        for (const usage of usages) {
+          for (const wm of [{}, { window: '7d', mode: 'used' }]) {
+            const label = `${provider} ${JSON.stringify(style)} ${frame} ${usage?.state ?? 'null'} ${JSON.stringify(wm)}`
+            const svg = key({ provider, usage, frame, ...style, ...wm })
+            assert.equal(svg.match(/<svg\b/g).length, 1, `${label}: exactly one <svg>`)
+            const root = svgTree(svg)
+            assert.equal(root.name, 'svg', label)
+            const names = []
+            const parents = {}
+            walk(root, (el) => { names.push(el.name); (parents[el.name] ??= new Set()).add(el.parent.name) })
+            for (const name of names) assert.ok(ALLOWED.has(name), `${label}: <${name}> allowed`)
+            assert.deepEqual([...(parents.svg ?? [])], ['#doc'], `${label}: no nested <svg>`)
+            const defs = root.children.filter((c) => c.name === 'defs')
+            assert.equal(names.filter((x) => x === 'defs').length, defs.length, `${label}: <defs> only directly under the root`)
+            const ids = defs.flatMap((d) => d.children.map((g) => {
+              assert.equal(g.name, 'linearGradient', label)
+              return attr(g.attrs, 'id')
+            }))
+            assert.deepEqual(ids, provider === 'gemini' ? ['gem-0', 'gem-1', 'gem-2'] : [], `${label}: gradients`)
+            if (provider !== 'gemini') assert.equal(defs.length, 0, `${label}: no empty <defs>`)
+            const refs = [...svg.matchAll(/url\(#([^)]+)\)/g)].map((m) => m[1])
+            for (const r of refs) assert.ok(ids.includes(r), `${label}: url(#${r}) resolves to a root <defs> gradient`)
+            const paths = iconPathsOf(svg)
+            assert.equal(paths.length, PATHS[provider], `${label}: icon path count`)
+            for (const p of paths) assertQtSafePath(p.d, OFFICIAL[provider], label)
+            n++
+          }
+        }
+      }
+    }
+  }
+  assert.equal(n, 3 * 4 * 2 * 7 * 2)
+})
+
 test('TC-UR14 render corrects a cached fresh or stale window at the reset boundary', async () => {
   const { key, w } = await renderer()
   for (const captured_at of [NOW - MIN, NOW - 45 * MIN]) {
@@ -509,7 +660,7 @@ test('TC-UR10 none: track only, icon and "5H --"', async () => {
   const svg = key({ usage: normalizeWindow(null, '5h', NOW) })
   assert.equal(arcOf(svg), null)
   assert.ok(trackOf(svg))
-  assert.ok(svg.includes(CLAUDE_D))
+  assert.ok(hasIcon(svg, 'claude'))
   assert.equal(footOf(svg), '5H --')
 })
 
@@ -520,7 +671,7 @@ test('TC-UR11 blink OFF frame: #0f172a background, 8 px border in the state colo
       const svg = key({ usage: w(used), frame: 'off', ...opts })
       assert.equal(bgOf(svg), '#0f172a')
       assert.ok(new RegExp(`<rect [^>]*stroke="${color}"[^>]*stroke-width="8"`).test(svg), `${used}%: 8 px ${color} border`)
-      assert.ok(arcOf(svg) && svg.includes(CLAUDE_D) && footOf(svg) === footOf(key({ usage: w(used) })))
+      assert.ok(arcOf(svg) && hasIcon(svg, 'claude') && footOf(svg) === footOf(key({ usage: w(used) })))
     }
   }
 })

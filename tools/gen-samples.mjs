@@ -32,7 +32,7 @@ export function buildSamples() {
     'usage-reset': key({ provider: 'gemini', usage: w5(80, { resets_at: NOW - MIN }) }),
     'usage-none': key({ provider: 'gemini', window: '7d', usage: normalizeWindow(null, '7d', NOW) }),
     // default key image before the plugin paints (no brand icon: the provider is not known yet)
-    'key-default': { svg: none.svg.replace(/<svg x="49"[\s\S]*?<\/svg>/, '').replace('>5H --<', '>AI USAGE<'), hash: '' }
+    'key-default': { svg: none.svg.replace(/<defs>[\s\S]*?<\/defs>/, '').replace(/<g transform="translate\(49 33\)[^"]*">[\s\S]*?<\/g>/, '').replace('>5H --<', '>AI USAGE<'), hash: '' }
   }
 }
 

@@ -1,8 +1,8 @@
 ﻿# PNG twins of the E design SVG samples and the manifest images. Rasterizes the exact SVG text that
 # tools/gen-samples.mjs wrote (core/render.mjs output) with WPF, which ships with Windows; installs
 # nothing, no network. Supports only the SVG subset the renderer emits: rect, circle, path (the ring arc
-# and the 24x24 icon paths, arc flags normalized), a nested <svg> with viewBox, userSpaceOnUse linear
-# gradients and one centered <text>.
+# and the 24x24 icon paths, arc flags normalized), a <g transform="translate(x y) scale(s)"> icon group,
+# userSpaceOnUse linear gradients in a root <defs> and one centered <text>.
 # Usage: powershell -NoProfile -File tools/gen-png-samples.ps1 [-Sample usage-e1-claude-safe]
 param(
   [ValidateSet('usage-e1-claude-safe', 'usage-e2-codex-warn', 'usage-e3-gemini-danger', 'usage-blink-off', 'usage-stale')]
@@ -113,10 +113,11 @@ function Draw-Children($dc, $node, $gradients) {
         $dc.DrawGeometry((New-Fill $el $gradients), (New-Pen $el), $geom)
         for ($k = 0; $k -lt $pushed; $k++) { $dc.Pop() }
       }
-      'svg' {
-        $vb = @($el.GetAttribute('viewBox') -split '\s+' | ForEach-Object { Get-Num $_ })
-        $dc.PushTransform((New-Object System.Windows.Media.TranslateTransform (Get-Num $el.GetAttribute('x')), (Get-Num $el.GetAttribute('y'))))
-        $dc.PushTransform((New-Object System.Windows.Media.ScaleTransform ((Get-Num $el.GetAttribute('width')) / $vb[2]), ((Get-Num $el.GetAttribute('height')) / $vb[3])))
+      'g' {
+        $t = $el.GetAttribute('transform')
+        if ($t -notmatch '^translate\(([-\d.]+) ([-\d.]+)\) scale\(([\d.]+)\)$') { throw "unsupported group transform: $t" }
+        $dc.PushTransform((New-Object System.Windows.Media.TranslateTransform (Get-Num $Matches[1]), (Get-Num $Matches[2])))
+        $dc.PushTransform((New-Object System.Windows.Media.ScaleTransform (Get-Num $Matches[3]), (Get-Num $Matches[3])))
         Draw-Children $dc $el $gradients
         $dc.Pop(); $dc.Pop()
       }

@@ -4,11 +4,14 @@
 //
 // Layout: circular progress ring (centre 72,56, outer radius 47, fixed 1.5x stroke 13.5 -> R 40.25,
 // inner radius 33.5) starting at 12 o'clock, a dark medallion (r 34.5) behind the official brand
-// icon (inline 24x24 path, 46 px; no external URL), and one bottom line "5H 1h 49m" (window and time
+// icon (inline 24x24 path scaled to 46 px by a root-level <g transform>; no external URL), and one bottom line "5H 1h 49m" (window and time
 // to reset only: no %, no model name, English only).
 // Styles: E1 dark brand tint + traffic-light ring (default), E2 vivid brand colour + high-contrast ring,
 // E3 (trafficBg) the whole key in the band colour. Stale and reset-passed values use a dashed ring.
 // The blink OFF frame keeps ring, icon and time on #0f172a with an 8 px border in the state colour.
+// Qt6Svg compatibility (Stream Deck renders setImage SVG with Qt6Svg): one root <svg> only, because Qt6Svg
+// 6.11 skips a nested <svg> and everything inside it (QTBUG-121981); gradients in a root-level <defs>; icon
+// path data emitted as absolute M/L/C/A/Z commands with single-space separators and stand-alone arc flags.
 import { formatDuration } from './usage.mjs'
 import { usageView, bandOf, DEFAULT_BANDS } from './usage-bands.mjs'
 
@@ -81,16 +84,80 @@ export function fnv1a(text) {
 
 const num = (n) => String(Math.round(n * 1000) / 1000)
 
-function iconSvg(provider) {
-  const icon = ICONS[provider] ?? ICONS.claude
-  const x = RING.cx - RING.iconPx / 2
-  const y = RING.cy - RING.iconPx / 2
+const ICON_SCALE = RING.iconPx / 24
+const ICON_TRANSFORM = `translate(${RING.cx - RING.iconPx / 2} ${RING.cy - RING.iconPx / 2}) scale(${ICON_SCALE})`
+
+const n4 = (v) => {
+  const r = Math.round(v * 1e4) / 1e4
+  return Object.is(r, -0) ? '0' : String(r)
+}
+
+/**
+ * Official compact path data -> the same geometry as absolute "M x y L x y C ... A rx ry rot large sweep x y Z"
+ * with one space between tokens (H/V become L, implicit repeats get their letter, arc flags stand alone).
+ * Throws on commands the brand icons do not use (S, Q, T), so a new icon cannot slip through unconverted.
+ */
+export function normalizePathData(d) {
+  const ARGS = { M: 2, L: 2, H: 1, V: 1, C: 6, A: 7, Z: 0 }
+  const out = []
+  let i = 0
+  let cmd = ''
+  let x = 0, y = 0, sx = 0, sy = 0
+  const skip = () => { while (i < d.length && /[\s,]/.test(d[i])) i++ }
+  const NUM = /[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/y
+  const number = () => {
+    skip()
+    NUM.lastIndex = i
+    const m = NUM.exec(d)
+    if (!m) throw new Error(`path number expected at ${i}`)
+    i = NUM.lastIndex
+    return Number(m[0])
+  }
+  const flag = () => {
+    skip()
+    if (d[i] !== '0' && d[i] !== '1') throw new Error(`arc flag expected at ${i}`)
+    return d[i++]
+  }
+  for (;;) {
+    skip()
+    if (i >= d.length) break
+    if (/[A-Za-z]/.test(d[i])) cmd = d[i++]
+    else if (!cmd || cmd === 'Z' || cmd === 'z') throw new Error(`path command expected at ${i}`)
+    const up = cmd.toUpperCase()
+    if (!(up in ARGS)) throw new Error(`unsupported path command ${cmd}`)
+    const ox = cmd === up ? 0 : x
+    const oy = cmd === up ? 0 : y
+    switch (up) {
+      case 'Z': out.push('Z'); x = sx; y = sy; break
+      case 'M': x = ox + number(); y = oy + number(); sx = x; sy = y; out.push(`M ${n4(x)} ${n4(y)}`); cmd = cmd === up ? 'L' : 'l'; break
+      case 'L': x = ox + number(); y = oy + number(); out.push(`L ${n4(x)} ${n4(y)}`); break
+      case 'H': x = ox + number(); out.push(`L ${n4(x)} ${n4(y)}`); break
+      case 'V': y = oy + number(); out.push(`L ${n4(x)} ${n4(y)}`); break
+      case 'C': {
+        const c = [ox + number(), oy + number(), ox + number(), oy + number(), ox + number(), oy + number()]
+        x = c[4]; y = c[5]
+        out.push(`C ${c.map(n4).join(' ')}`)
+        break
+      }
+      case 'A': {
+        const rx = number(), ry = number(), rot = number(), large = flag(), sweep = flag()
+        x = ox + number(); y = oy + number()
+        out.push(`A ${n4(rx)} ${n4(ry)} ${n4(rot)} ${large} ${sweep} ${n4(x)} ${n4(y)}`)
+        break
+      }
+    }
+  }
+  return out.join(' ')
+}
+
+/** Per provider: root-level <defs> (Gemini gradients, in the 24x24 icon user space) and the icon group. */
+const ICON_MARKUP = Object.freeze(Object.fromEntries(Object.entries(ICONS).map(([name, icon]) => {
   const defs = icon.gradients.length
     ? `<defs>${icon.gradients.map((g) => `<linearGradient id="${g.id}" gradientUnits="userSpaceOnUse" x1="${g.x1}" y1="${g.y1}" x2="${g.x2}" y2="${g.y2}"><stop offset="0" stop-color="${g.color}"/><stop offset="${g.offset}" stop-color="${g.color}" stop-opacity="0"/></linearGradient>`).join('')}</defs>`
     : ''
-  const paths = icon.paths.map((p) => `<path d="${p.d}" fill="${p.fill}"${p.rule ? ` fill-rule="${p.rule}"` : ''}/>`).join('')
-  return `<svg x="${x}" y="${y}" width="${RING.iconPx}" height="${RING.iconPx}" viewBox="0 0 24 24">${defs}${paths}</svg>`
-}
+  const paths = icon.paths.map((p) => `<path d="${normalizePathData(p.d)}" fill="${p.fill}"${p.rule ? ` fill-rule="${p.rule}"` : ''}/>`).join('')
+  return [name, Object.freeze({ defs, group: `<g transform="${ICON_TRANSFORM}">${paths}</g>` })]
+})))
 
 function ringSvg(pct, color, trackColor, dashed) {
   const { cx, cy, r, stroke } = RING
@@ -152,6 +219,7 @@ export function renderUsageKey({ provider, window, mode, usage, now, bgStyle = '
   }
   const medallion = `<circle cx="${RING.cx}" cy="${RING.cy}" r="${RING.medallion}" fill="${MEDALLION_FILL}"/>`
   const text = `<text x="72" y="131" font-family="${FONT}" font-size="21" font-weight="700" fill="${fg}" text-anchor="middle">${escapeXml(footText(window, view, now))}</text>`
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="144" height="144" viewBox="0 0 144 144">${frameRect}${ringSvg(pct, ring, fg, view.dashed)}${medallion}${iconSvg(prov)}${text}</svg>`
+  const icon = ICON_MARKUP[prov]
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="144" height="144" viewBox="0 0 144 144">${icon.defs}${frameRect}${ringSvg(pct, ring, fg, view.dashed)}${medallion}${icon.group}${text}</svg>`
   return { svg, hash: fnv1a(svg) }
 }
