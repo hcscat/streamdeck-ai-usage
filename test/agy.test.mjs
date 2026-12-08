@@ -81,7 +81,14 @@ test('TC-A03 LIVE (read-only): the real agy snapshot parses to gemini 5h/7d and 
     assert.ok(['ok', 'reset', 'stale', 'none'].includes(u.windows[k].state))
   }
   assertNoSensitiveKeys(assert, u)
-  if (process.platform === 'win32') assert.ok(isPinnedVolumePath(file))
+  if (process.platform === 'win32') {
+    if (process.env.AI_STATUS_DECK_LOCAL_ROOTS?.trim()) {
+      assert.ok(isPinnedVolumePath(file), 'explicit configuration uses a pinned volume path')
+    } else {
+      const expected = path.join(process.env.USERPROFILE, '.gemini', 'antigravity-cli', 'quota-mirror', 'quota-snapshot.json')
+      assert.ok(file === expected, 'zero-config uses the default profile mirror')
+    }
+  }
   t.diagnostic(
     `live gemini: 5h=${u.windows['5h'].state}/${u.windows['5h'].remaining_pct}% left, 7d=${u.windows['7d'].state}/${u.windows['7d'].remaining_pct}% left`
   )

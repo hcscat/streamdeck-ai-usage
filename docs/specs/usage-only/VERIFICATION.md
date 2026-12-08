@@ -41,6 +41,8 @@
 | UX06 | 플러그인 배선 | `plugin.ts`에 `ProjectAction`·`setSettings(` 없음, `onClaudeKey()`는 `onWillAppear`·`onDidReceiveSettings`의 Claude 분기에서만 호출, `willDisappear`에서 깜빡임·경보 정리 | 정적 |
 | UX07 | 패키지 산출물 | `.streamDeckPlugin` 항목에 `.gitattributes`·`*.test.*`·`samples/`·`src/`·`*.map` 없음, `manifest.json`·`bin/plugin.js`·`bin/claude-statusline.mjs`·`ui/usage.html`·`ui/usage.js` 있음, 텍스트 항목에 외부 URL·네트워크 API 없음, `bin/node-compile-cache/` 없음. `bin/plugin.js`는 SDK 내부 `this.#fetch(command, event)`(로컬 WebSocket 요청)만 허용하고 전역 `fetch(`·`globalThis.fetch`는 거부 | `tools/inspect-pack.mjs`(수동 실행 + 단위: 합성 zip) |
 | UX08 | 빌드 캐시 정리 | `npm run build`가 개발 링크 실행으로 남은 `bin/node-compile-cache`만 지우고 다른 산출물은 유지, 잠겨 있으면 빌드는 경고만 하고 패키지 검사가 거부 | 단위(임시 폴더) |
+| UX12 | 패키지의 제3자 라이선스 | `ui/THIRD_PARTY_LICENSES.txt`가 없거나 루트의 고지와 내용이 다르면 거부. 원문을 포함한 ZIP·ZIP64는 통과하고 `ui/sdpi-components.js` SHA-256 검사도 유지 | 단위(합성 ZIP)·실제 패키지 |
+| A03 | 실제 Gemini 스냅샷 읽기 | Windows 기본 설정은 사용자 프로필 아래의 미러를 읽고, 고급 설정은 고정 볼륨 경로를 사용. 두 경우 모두 5시간·7일 창을 읽은 뒤 원본 바이트와 수정 시각이 동일 | 로컬 읽기 전용 |
 
 ## UR. E안 v2 렌더 (M2)
 

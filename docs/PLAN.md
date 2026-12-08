@@ -41,7 +41,7 @@
 
 ## 5. 배포
 
-- 단일 `.streamDeckPlugin`: `bin/plugin.js`(SDK 번들), `bin/claude-statusline.mjs`(동봉 statusLine 번들), `ui/usage.html`·`ui/usage.js`, 해시 고정 `ui/sdpi-components.js`, 이미지.
+- 단일 `.streamDeckPlugin`에 `bin/plugin.js`(SDK 번들), `bin/claude-statusline.mjs`(동봉 statusLine 번들), `ui/usage.html`·`ui/usage.js`, 해시 고정 `ui/sdpi-components.js`, `ui/THIRD_PARTY_LICENSES.txt`, 이미지가 포함됩니다.
 - 배포자는 `streamdeck pack` 후 `tools/inspect-pack.mjs`로 `.gitattributes`·테스트·샘플·소스·소스맵이 없고 필수 파일이 있는지, 동봉 스크립트에 네트워크·프로세스·동적 코드가 없는지 확인합니다.
 - `streamdeck/.gitattributes`의 `local.ai-status-deck.sdPlugin/ui/sdpi-components.js -text` 규칙으로 체크아웃 줄바꿈 변환을 막아 고정 해시를 유지합니다. 이 파일은 플러그인 폴더 밖이라 패키지에 들어가지 않습니다.
 
@@ -52,4 +52,4 @@
 
 ## 7. 남은 확인 (실기기)
 
-- 실제 Stream Deck에서 E1/E2/E3·깜빡임·클릭 피드백 확인, 실제 Claude Code에서 동봉 statusLine 출력과 미러 기록 확인. 이 단계는 설치 승인 후 진행합니다.
+- 테스트용 키에서 E1/E2/E3·깜빡임·클릭 피드백을 확인합니다. Claude Code에서는 동봉 statusLine의 표시와 사용량 기록을 확인합니다.

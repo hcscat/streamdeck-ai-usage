@@ -3,7 +3,8 @@
   "version": "0.0.1",
   "private": true,
   "type": "module",
-  "description": "Stream Deck plugin local.ai-status-deck (not installed yet: Part B, needs approval). Versions are pinned exactly and were at least 14 days old when chosen. build/watch verify the vendored PI files first (ignore-scripts=true skips pre-scripts).",
+  "description": "Stream Deck plugin for local AI subscription usage. Build and watch verify the pinned Property Inspector library before bundling.",
+  "license": "MIT",
   "engines": {
     "node": ">=24"
   },

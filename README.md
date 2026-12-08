@@ -2,7 +2,7 @@
 
 Stream Deck keys that show AI subscription usage for Claude, ChatGPT (Codex) and Gemini: a ring with the remaining (or used) % of the 5-hour or 7-day window and the time until it resets. Everything is local: the plugin reads local files only (zero network) and starts no other process.
 
-Not affiliated with Anthropic, OpenAI or Google. Brand icons only identify which subscription a key shows.
+[hcscat/streamdeck-ai-usage](https://github.com/hcscat/streamdeck-ai-usage) is an independent project. It is not affiliated with Elgato, Anthropic, OpenAI or Google. Brand icons identify the subscription shown on each key.
 
 - Install guide: [docs/PHASE1_SETUP.md](docs/PHASE1_SETUP.md)
 - Plan: [docs/PLAN.md](docs/PLAN.md)
@@ -40,3 +40,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/gen-png-samples.ps1   
 # in streamdeck/: npm run typecheck; npm run build; streamdeck validate local.ai-status-deck.sdPlugin
 # streamdeck pack local.ai-status-deck.sdPlugin -o <out>; node ../tools/inspect-pack.mjs <out>/local.ai-status-deck.streamDeckPlugin
 ```
+
+## License
+
+Project code is available under the [MIT License](LICENSE). The bundled `sdpi-components` library and its Lit dependencies carry the licenses in [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt), which is also included in the plugin package.

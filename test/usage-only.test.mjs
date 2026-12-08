@@ -243,6 +243,7 @@ function packageFixture() {
     [P + 'ui/usage.html', '<script src="usage.js"></script>'],
     [P + 'ui/usage.js', '(function(){})()'],
     [P + 'ui/sdpi-components.js', fs.readFileSync(path.join(PLUGIN, 'ui', 'sdpi-components.js')), true],
+    [P + 'ui/THIRD_PARTY_LICENSES.txt', fs.readFileSync(path.join(PLUGIN, 'ui', 'THIRD_PARTY_LICENSES.txt')), true],
     [P + 'imgs/plugin.png', 'png']
   ]
 }
@@ -299,6 +300,16 @@ test('TC-UX10 package inspector compares the archived SDPI component bytes to th
     return [name, altered, deflate]
   })
   assert.ok(inspectPack(zip(changed, true)).problems.some((p) => /sdpi-components\.js.*SHA-256/.test(p)))
+})
+
+test('TC-UX12 package inspector requires the complete third-party notice', async () => {
+  const { inspectPack } = await load('tools/inspect-pack.mjs')
+  const notice = P + 'ui/THIRD_PARTY_LICENSES.txt'
+  const missing = packageFixture().filter(([name]) => name !== notice)
+  assert.deepEqual(inspectPack(zip(missing)).problems, [`missing: ${notice}`])
+
+  const truncated = [...missing, [notice, 'MIT License\n', true]]
+  assert.deepEqual(inspectPack(zip(truncated, true)).problems, [`${notice}: differs from the repository notice`])
 })
 
 test('TC-UX11 an explicit deck with missing or blank LOCALAPPDATA is refused before disk access', { skip: !win }, async () => {

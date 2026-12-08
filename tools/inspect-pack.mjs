@@ -2,7 +2,7 @@
 //   - forbidden entries: .gitattributes / .git*, tests, samples, src, TypeScript, source maps, node_modules,
 //     a machine-local node-compile-cache, private AI guideline files
 //   - required entries: manifest, bin/plugin.js (+ package.json), bin/claude-statusline.mjs, the PI files
-//   - the approved SHA-256 of the archived SDPI component
+//   - the approved SHA-256 of the archived SDPI component and its complete third-party notice
 //   - no network APIs, network/process modules, dynamic code or remote URLs outside the pinned SDK
 // CLI: node tools/inspect-pack.mjs <file.streamDeckPlugin>  -> entry list, problems, RESULT line; exit 1 on problems.
 import fs from 'node:fs'
@@ -12,9 +12,11 @@ import { fileURLToPath } from 'node:url'
 import { readPin, SDPI_ENTRY, sha256 } from './vendor-lib.mjs'
 
 const MAX_ENTRY_BYTES = 64 * 1024 * 1024
-const MAX_ENTRIES = 15
+const MAX_ENTRIES = 16
 const ZIP64 = 0xffffffff
 const VENDOR_LOCK = fileURLToPath(new URL('../streamdeck/vendor.lock.json', import.meta.url))
+const NOTICE_ENTRY = 'ui/THIRD_PARTY_LICENSES.txt'
+const NOTICE_FILE = new URL('../THIRD_PARTY_LICENSES.txt', import.meta.url)
 const utf8 = new TextDecoder('utf-8', { fatal: true })
 
 // Stream Deck writes ZIP64 entry sizes even when the archive fits in a standard central directory.
@@ -100,7 +102,7 @@ const FORBIDDEN = [
   [/(^|\/)node-compile-cache\//, 'machine-local V8 compile cache'],
   [/(^|\/)(AGENTS|CLAUDE)[^/]*\.md$/i, 'private guideline file']
 ]
-export const REQUIRED = ['manifest.json', 'bin/plugin.js', 'bin/package.json', 'bin/claude-statusline.mjs', 'ui/usage.html', 'ui/usage.js', SDPI_ENTRY]
+export const REQUIRED = ['manifest.json', 'bin/plugin.js', 'bin/package.json', 'bin/claude-statusline.mjs', 'ui/usage.html', 'ui/usage.js', SDPI_ENTRY, NOTICE_ENTRY]
 const ALLOWED = new Set([
   ...REQUIRED,
   'bin/', 'ui/', 'imgs/', 'imgs/actions/', 'imgs/keys/',
@@ -181,6 +183,13 @@ export function inspectPack(buf) {
     const { pin } = readPin(VENDOR_LOCK)
     sdpiSha256 = sha256(sdpi)
     if (sdpiSha256 !== pin.sha256) problems.push(`${prefix}${SDPI_ENTRY}: SHA-256 differs from the vendor pin`)
+  }
+  const notice = read(NOTICE_ENTRY)
+  if (notice) {
+    const expected = fs.readFileSync(NOTICE_FILE, 'utf8').replaceAll('\r\n', '\n')
+    if (notice.toString('utf8').replaceAll('\r\n', '\n') !== expected) {
+      problems.push(`${prefix}${NOTICE_ENTRY}: differs from the repository notice`)
+    }
   }
   return { entries, problems, sdpiSha256 }
 }

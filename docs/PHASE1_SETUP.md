@@ -31,7 +31,7 @@ $ErrorActionPreference = 'Stop'
 
 ### 1-B. 배포자: 패키지 만들기 (`streamdeck pack`)
 
-배포자는 저장소 루트에서 빌드·검증한 뒤 `streamdeck pack`으로 `.streamDeckPlugin` 파일을 만듭니다. `pack`은 검증을 다시 실행하고, 실패하면 파일을 만들지 않습니다. 마지막의 `inspect-pack.mjs`는 패키지 안에 `.gitattributes`·테스트·샘플·소스가 없고 필수 파일이 모두 있는지 확인합니다.
+저장소 루트에서 아래 명령을 실행하면 빌드·검증 후 `streamdeck pack`이 `.streamDeckPlugin` 파일을 만듭니다. 마지막 검사에서는 `.gitattributes`·테스트·샘플·소스가 제외됐는지, `ui/THIRD_PARTY_LICENSES.txt`와 다른 필수 파일이 모두 포함됐는지 확인합니다.
 
 ```powershell
 $repo = (Get-Location).Path
@@ -146,7 +146,7 @@ $undo[-1]
 
 ## 고급 B. 기존 statusLine 패치 (이미 statusLine을 쓰는 경우)
 
-이미 자기 `statusline-command.js`를 statusLine으로 쓰고 있으면 2단계의 동봉 스크립트로 바꾸지 않고, 그 스크립트에 검토된 fail-open 미러 호출을 넣습니다. 절차·검증·되돌리기는 [`PART_B_CHECKLIST.md`](PART_B_CHECKLIST.md)의 B-1(`tools\partb\apply-claude-mirror.ps1`, dry run 후 `-Apply`, 백업·해시 확인·롤백 포함)을 따릅니다.
+기존 `statusline-command.js`를 사용 중이라면 그 파일에 실패해도 상태줄 출력을 유지하는 미러 호출을 추가할 수 있습니다. 적용·확인·되돌리기 절차는 [`PART_B_CHECKLIST.md`](PART_B_CHECKLIST.md)의 B-1을 참고하세요. 먼저 `tools\partb\apply-claude-mirror.ps1`을 dry run으로 실행해 호환성을 확인합니다.
 
 - **무설정으로 동작:** `AI_STATUS_DECK_LOCAL_ROOTS`가 없거나 공백이면 미러는 기본 경로(`%USERPROFILE%\.claude`의 미러 모듈, `%LOCALAPPDATA%\AIStatusDeck`)를 씁니다. 고급 A는 필요 없습니다. 기본 경로도 시스템 드라이브·정션·실제 경로 검사를 그대로 통과해야 합니다.
 - 명시 설정이 있으면 올바른 볼륨 GUID 경로가 필요합니다. 덱 폴더의 실제 경로와 볼륨·파일 ID가 기본 덱과 일치할 때만 기록합니다.

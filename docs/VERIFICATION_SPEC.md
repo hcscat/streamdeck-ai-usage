@@ -1,6 +1,6 @@
 # AI 상태덱 검증 명세 (Phase 0 ~ 1)
 
-- 작성일: 2026-12-03 (Phase 0 Part A Codex 1차 리뷰 보완, 2차 재검토 잔여 8건 보완 반영)
+- 작성일: 2026-12-03 (Phase 0 Part A의 회귀 테스트 및 수정 기록)
 - 환경: 로컬 PC(Windows 11 Pro), Node 26.13.0, Orca 1.4.286, Stream Deck 7.6.1
 - 진행 순서(TDD): 테스트 작성 → **실패 확인** → 구현 → 통과
   - 1차(Phase 0): 구현 전 `node --test test/` exit 1, 11개 중 9개 실패 (`.tmp/red-run.txt`)
@@ -157,7 +157,7 @@ L05·L06 실행 방식:
 |---|---|---|---|
 | T01 | 적용 스크립트: 틀린 해시 / dry run | exit 10, staging 안 만듦 / 대상 불변, diff exit 1, 추가만, `node --check` 0 | Pass |
 | T02 | `-Apply` → 재적용 → 롤백 → 재롤백 | 고유 staging(같은 볼륨), 백업 2개, 전체 해시 manifest, 원자적 교체 / 재적용 exit 10 / 기존 미러 모듈은 백업으로 복구 / no-op | Pass |
-| T03 | 적용 후 주인님이 파일 수정 / 미러가 없던 경우 | 롤백 exit 20, 수정본 그대로 / 설치한 미러만 제거 | Pass |
+| T03 | 설치 후 파일이 변경되거나 기존 미러가 없었던 경우 | 롤백 exit 20, 수정본 그대로 / 설치한 미러만 제거 | Pass |
 | T04 | 폴더 초기화: 확인 / `-Apply` 2회 / 정션 경유 / UNC / 하위 항목이 정션 | 아무것도 안 만듦 / 소유자=사용자, 추가 쓰기 주체 없음, 상속 차단, 멱등 / exit 31 / exit 30 / exit 31 `reparse_point_child` | Pass |
 | T05 | sdpi 고정 검증 | 크기+blob SHA-1이 다르면 거부, `--record`로 SHA-256 기록, 변조 시 `--check` 실패 | Pass |
 | T06 | 저장소 고정값 | v4.0.1 커밋 고정 URL과 blob, `prebuild` 없음, `build`·`watch` 본문이 `vendor-sdpi.mjs --check &&`로 시작, 모든 의존성 정확 버전, `.npmrc` ignore-scripts·save-exact | Pass |
@@ -191,9 +191,9 @@ L05·L06 실행 방식:
 | O04 | `orca plugin logs local.ai-status-bridge` | probe 로그 1줄 |
 | O05 | `orca plugin dev unload local.ai-status-bridge --json` | exit 0, 원래 상태로 복귀 |
 
-O03에서 로컬 Orca 플러그인의 `workspace.list`에 **원격 런타임 워크스페이스가 나오지 않는 것**을 확인했습니다. 2차에서 원격 PC를 연동하려면 `<원격환경>`에 등록된 환경 이름을 넣어 `orca worktree ps --environment <원격환경> --json`을 주기적으로 실행해야 합니다. 이번 보완 후 실환경 재로드는 하지 않았습니다(Part B 승인 범위). 모의 호스트 테스트(B02~B09)로 확인했습니다.
+O03에서는 로컬 Orca 플러그인의 `workspace.list`가 로컬 워크스페이스만 반환했습니다. 원격 워크스페이스는 등록된 환경 이름을 사용해 `orca worktree ps --environment <원격환경> --json`으로 조회할 수 있습니다. 후속 변경은 모의 호스트(B02~B09)에서 확인했습니다.
 
-## Phase 0-B (Part B, 주인님 승인 후 실행)
+## Phase 0-B 실환경 검증 계획
 
 | TC | 내용 | 상태 |
 |---|---|---|

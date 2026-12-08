@@ -1,9 +1,9 @@
-# Part B 실행 체크리스트 (주인님 승인 후 실행)
+# Part B 개발 및 검증 체크리스트
 
-Phase 0에서는 아래 단계를 **하나도 실행하지 않았습니다**. 준비물과 스크립트만 저장소에 있고, 스크립트는 `.tmp/` 아래 임시 폴더에서만 테스트했습니다(TC-T01~T15).
+Phase 0의 개발·실기기 검증 절차를 기록합니다. 현재 버전의 설치 방법은 [설치 가이드](PHASE1_SETUP.md)를, 기존 Claude 상태줄을 유지하는 방법은 이 문서의 B-1을 참고하세요. Phase 0의 자동화 테스트(TC-T01~T15)는 `.tmp/`의 임시 폴더에서 실행했습니다.
 
 - 경로 표기: `%USERPROFILE%`, `%LOCALAPPDATA%`, `%APPDATA%`. 아래에서 저장소 루트를 `$repo`로 씁니다.
-- 실행 위치: 반드시 **주인님의 일반 PowerShell**에서 실행합니다. 이 PC는 도구 샌드박스 셸에서 `%LOCALAPPDATA%`에 설치하면 실제 프로세스에서 보이지 않았던 이력이 있습니다. Claude Code에서는 프롬프트에 `! <명령>`을 입력합니다.
+- 실행 위치는 Stream Deck을 사용하는 Windows 계정의 PowerShell입니다. 설치 경로는 명령을 실행한 계정의 사용자 프로필을 기준으로 정해집니다.
 - 모든 스크립트는 마지막 줄에 `RESULT {json}`을 출력하고, 종료 코드로 성공과 실패를 구분합니다. 0이 아니면 그 자리에서 멈춥니다.
 
 ```powershell
@@ -38,7 +38,7 @@ $rec = "$env:USERPROFILE\Documents\ai-status-deck-install"; New-Item -ItemType D
   - 이번에 **새로 만든** 폴더: 안에 덱 자신의 파일(`state.json`, `claude-usage.json`, 그 임시 파일)만 있을 때만 그 파일들과 폴더를 지웁니다. 다른 항목이 있으면 폴더를 그대로 두고 exit 36으로 멈춥니다.
   - **원래 있던** 폴더: 저장한 ACL만 되돌리고 파일은 건드리지 않습니다(TC-T09).
 
-### 운영 루트 승인
+### 로컬 데이터 경로 확인
 
 초기화 후 덱·Claude·Codex·Gemini의 경로를 확인합니다. 기본 위치와 다른 원본은 `-ClaudeDir`, `-CodexDir`, `-GeminiDir`로 명시합니다. 결과에 경로가 포함되므로 콘솔에 출력하거나 외부로 공유하지 않습니다.
 
@@ -49,7 +49,7 @@ $rootResult = ($rootLines[-1] -replace '^RESULT ', '') | ConvertFrom-Json
 $env:AI_STATUS_DECK_LOCAL_ROOTS = $rootResult.configuration | ConvertTo-Json -Compress
 ```
 
-Stream Deck·Orca·Claude를 이 설정을 상속하는 환경에서 시작합니다. 일반 실행에도 적용하려면 이전 값을 보관한 뒤 사용자 환경 저장을 별도로 승인받고 앱을 다시 시작합니다(Phase 1: `tools\deck-env.ps1`, [PHASE1_SETUP.md](PHASE1_SETUP.md) 1단계). 제거할 때는 보관한 값을 복원합니다. 런타임은 고정 볼륨 GUID 경로만 사용하므로, 드라이브 문자 환경변수만으로는 파일이나 감시를 열지 않습니다.
+Stream Deck과 Claude Code를 이 설정을 상속하는 환경에서 시작합니다. 일반 실행에도 적용하려면 이전 값을 보관한 뒤 사용자 환경에 저장하고 앱을 다시 시작합니다([설치 가이드의 고급 A](PHASE1_SETUP.md)). 제거할 때는 보관한 값을 복원합니다. 명시 설정에는 고정 볼륨 GUID 경로를 사용합니다.
 
 ## B-1. Claude 사용량 미러 적용 (TC-P01, P02)
 
@@ -117,7 +117,7 @@ $h = '72851A6CB2A09B29A9189BC78A6C8E1F260495F8EC9DBADA0F3AA5231496159A'
 ```
 
 - `planned` 및 `rolled_back` 기록은 대상 파일을 변경하지 않습니다. `applying` 또는 `applied`의 백업 해시와 고정 모듈명만 복구에 사용합니다. 백업이 손상됐으면 아무것도 바꾸지 않고 exit 22로 멈춥니다.
-- 파일마다 디스크 상태를 manifest와 대조합니다. "설치 후 해시"면 되돌리고, "설치 전 해시"(또는 원래 없던 미러 모듈이 없음)면 그대로 둡니다. 둘 다 아니면 주인님이 고친 것으로 보고 exit 20/21로 멈추며 아무것도 건드리지 않습니다(TC-T03).
+- 파일마다 디스크 상태를 manifest와 대조합니다. "설치 후 해시"면 되돌리고, "설치 전 해시"(또는 원래 없던 미러 모듈이 없음)면 그대로 둡니다. 둘 다 아니면 변경된 파일을 보존하고 종료 코드 20/21로 중단합니다(TC-T03).
 - 그래서 부분 적용(미러 모듈만 들어간 상태, 마지막 manifest 기록 실패)도 같은 명령으로 되돌립니다(TC-T10, T11).
 - statusline은 백업에서 원자적으로 되돌립니다. 미러 모듈은 원래 있었으면 백업으로 복구하고, 없었으면 staging으로 옮겨 제거합니다. 다시 실행하면 아무 일도 하지 않습니다(`"already":true`).
 - 가장 빠른 비상 조치: 미러 모듈 파일만 지우면 패치된 줄은 아무 일도 하지 않습니다.
@@ -187,7 +187,7 @@ streamdeck validate local.ai-status-deck.sdPlugin
 | ① 깨끗한 상태 완전 오프라인 첫 실행 | `%APPDATA%\Elgato\StreamDeck\NodeJS` 아래 24.x 런타임이 **없는** 상태에서, **네트워크 자체를 차단**하고 처음 링크·기동. 차단 방법: 모든 네트워크 어댑터 비활성화, 케이블·Wi-Fi 물리 분리, 또는 비행기 모드. 앱별 방화벽 차단은 쓰지 않습니다. Node 자식 프로세스와 PI(웹뷰)의 외부 통신까지 함께 막아야 하기 때문입니다 | 플러그인 기동 여부, Stream Deck 로그의 런타임 다운로드 시도·오류 문구, PI가 열리고 원격 리소스 오류가 없는지 |
 | ② 초기 준비 완료 후 오프라인 재시작 | 온라인에서 한 번 기동해 24.x 런타임이 생긴 뒤, ①과 같은 방법으로 네트워크 자체를 차단하고 Stream Deck 앱을 완전히 종료했다가 재실행 | 플러그인 기동 여부, PI 동작 |
 
-1. [ ] 사전 상태 기록: `Test-Path "$env:APPDATA\Elgato\StreamDeck\NodeJS"`, 있으면 `Get-ChildItem` 결과 (현재 없음)
+1. [ ] 사전 상태 기록: `Test-Path "$env:APPDATA\Elgato\StreamDeck\NodeJS"`로 폴더가 있는지 확인하고, 있으면 `Get-ChildItem`으로 런타임 버전을 기록합니다.
 2. [ ] ①: 네트워크 자체 차단(어댑터 비활성화·물리 분리·비행기 모드) → `streamdeck link local.ai-status-deck.sdPlugin` → `streamdeck restart local.ai-status-deck` → 기동 여부와 로그(`%APPDATA%\Elgato\StreamDeck\logs\StreamDeck0.log`, `local.ai-status-deck.sdPlugin\logs\`) 기록
 3. [ ] 네트워크 복구 → 다시 기동해 24.x 폴더 생성 확인
 4. [ ] ②: 네트워크 자체 차단 → 앱 완전 종료 → 재실행 → 기동 여부 기록
@@ -197,7 +197,7 @@ streamdeck validate local.ai-status-deck.sdPlugin
 
 ## B-4. Neo 실기기 한글 SVG와 PNG 비교 (TC-P04)
 
-1. [ ] Stream Deck 앱에서 "AI Status Deck → [테스트] 렌더 비교 (Phase 0)" 액션을 Neo 키 하나에 놓습니다. 주인님이 관리하는 `ORCA` 폴더 안의 빈 키를 권장합니다. 액션 목록에서 체크무늬 아이콘으로 구분됩니다.
+1. [ ] Stream Deck 앱에서 "AI Status Deck → [테스트] 렌더 비교 (Phase 0)" 액션을 Neo의 빈 키 하나에 놓습니다. 액션 목록에서 체크무늬 아이콘으로 구분됩니다.
 2. [ ] 키를 6번 누르면서 `project-attention` SVG·PNG, `usage-claude-5h` SVG·PNG, `usage-reset` SVG·PNG 순서로 확인합니다. Claude 5h 샘플의 잔여량 63%는 두 이미지 모두 녹색(51% 이상)입니다. 20~50%는 노란색, 19% 이하는 빨간색입니다.
 3. [ ] 항목마다 다음을 기록합니다: 한글 글리프가 □로 나오지 않는지, 잘림·겹침이 없는지, 1 m 거리 가독성, 색 대비
 4. 판정: SVG가 모든 항목을 통과하면 **SVG를 유지**합니다. 하나라도 실패하면 PNG 경로(GDI+ 렌더)로 바꿉니다. 샘플은 `streamdeck/samples/`에 있고 PNG는 `tools/gen-png-samples.ps1`로 다시 만들 수 있습니다.
@@ -212,7 +212,7 @@ streamdeck unlink local.ai-status-deck     # 또는 %APPDATA%\Elgato\StreamDeck\
 - B-2의 "CLI·의존성 되돌리기"를 따릅니다(설치 전 기록 기준).
 - 키에 놓은 액션은 Stream Deck 앱에서 지웁니다.
 
-## 주인님 승인이 필요한 항목
+## 테스트 환경에서 변경되는 항목
 
 1. `%LOCALAPPDATA%\AIStatusDeck` 생성(또는 기존 폴더 보존)과 DACL 강화, 설치 기록 저장 (B-0)
 2. `%USERPROFILE%\.claude\statusline-command.js` 교체와 미러 모듈 설치 (B-1, 스크립트 dry run 확인 후 `-Apply`)

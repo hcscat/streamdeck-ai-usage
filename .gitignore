@@ -2,6 +2,9 @@ node_modules/
 .tmp/
 *.log
 .orca/
+.env
+*.local.md
+.work/
 streamdeck/**/bin/
 AGENTS.md*
 AGENTS.*.md*
