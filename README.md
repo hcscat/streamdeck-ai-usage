@@ -1,46 +1,71 @@
+[English](README.md) | [한국어](README.KO.md)
+
 # AI Usage Deck
 
-Stream Deck keys that show AI subscription usage for Claude, ChatGPT (Codex) and Gemini: a ring with the remaining (or used) % of the 5-hour or 7-day window and the time until it resets. Everything is local: the plugin reads local files only (zero network) and starts no other process.
+AI Usage Deck shows Claude, ChatGPT (Codex), and Gemini subscription usage on Stream Deck. Each key displays the remaining or used percentage for a 5-hour or 7-day window as a ring, along with the time until it resets. The plugin reads local usage files, makes no external network requests, and starts no external processes.
 
-[hcscat/streamdeck-ai-usage](https://github.com/hcscat/streamdeck-ai-usage) is an independent project. It is not affiliated with Elgato, Anthropic, OpenAI or Google. Brand icons identify the subscription shown on each key.
+[hcscat/streamdeck-ai-usage](https://github.com/hcscat/streamdeck-ai-usage) is an independent project. It is not affiliated with Elgato, Anthropic, OpenAI, or Google. The brand icons identify the subscription shown on each key.
 
-- Install guide: [docs/PHASE1_SETUP.md](docs/PHASE1_SETUP.md)
-- Plan: [docs/PLAN.md](docs/PLAN.md)
-- v2 verification spec: [docs/specs/usage-only/VERIFICATION.md](docs/specs/usage-only/VERIFICATION.md)
-- Existing statusLine patch (advanced): [docs/PART_B_CHECKLIST.md](docs/PART_B_CHECKLIST.md) B-1. Earlier phase records: [docs/VERIFICATION_SPEC.md](docs/VERIFICATION_SPEC.md)
+- [Installation guide (Korean)](docs/PHASE1_SETUP.md)
+- [Project plan (Korean)](docs/PLAN.md)
+- [v2 verification specification (Korean)](docs/specs/usage-only/VERIFICATION.md)
+- [Existing Claude statusLine patch, section B-1 (Korean)](docs/PART_B_CHECKLIST.md)
+- [Earlier verification records (Korean)](docs/VERIFICATION_SPEC.md)
 
-## 설치 (무설정)
+## Zero-config installation
 
-[docs/PHASE1_SETUP.md](docs/PHASE1_SETUP.md)의 2단계만 따르면 됩니다.
+Follow the two steps in the [installation guide](docs/PHASE1_SETUP.md). The default setup requires no PowerShell scripts, environment variable setup, or reboot.
 
-1. **Stream Deck 플러그인:** 배포받은 `local.ai-status-deck.streamDeckPlugin` 파일 하나를 더블클릭합니다(배포자는 `streamdeck pack`으로 만들고, 개발자는 빌드 후 `streamdeck link`).
-2. **Claude 사용량:** Claude Code 설정(`%USERPROFILE%\.claude\settings.json`)에 플러그인 동봉 스크립트 `bin\claude-statusline.mjs`를 `statusLine` 1줄로 등록합니다. 이미 자기 statusLine이 있으면 그대로 두고 검토된 기존 statusLine 패치(고급 B)를 씁니다.
+1. **Install the Stream Deck plugin.** Double-click the distributed `local.ai-status-deck.streamDeckPlugin` file. Distributors create the package with `streamdeck pack`. Developers can build and run `streamdeck link` to load a local copy.
+2. **Connect Claude usage.** Add one `statusLine` entry to Claude Code's `%USERPROFILE%\.claude\settings.json` to run the bundled `bin\claude-statusline.mjs` script. If you already use a `statusLine`, keep it and follow advanced option B in the installation guide to patch it.
 
-PowerShell 스크립트 실행, 환경변수 등록, 재부팅은 필요 없습니다. ChatGPT는 Codex CLI의 로컬 세션 기록(`%USERPROFILE%\.codex`), Gemini는 `local.agy-usage` 미러(`%USERPROFILE%\.gemini\antigravity-cli\quota-mirror`), Claude는 statusLine이 쓰는 `%LOCALAPPDATA%\AIStatusDeck\claude-usage.json`을 읽습니다. 덱 폴더는 Claude 키가 처음 보일 때 플러그인이 이 폴더 하나만 만듭니다. 출하 코드는 외부 프로세스·외부 통신이 없고, 무설정 모드는 `%LOCALAPPDATA%`의 Windows 기본 사용자 ACL을 신뢰합니다. 소스 위치 변경·ACL 강화(`tools\init-deck-dir.ps1`, `tools\deck-env.ps1`, `AI_STATUS_DECK_LOCAL_ROOTS`)는 같은 문서의 고급 옵션입니다.
+| Subscription | Local usage source |
+|---|---|
+| Claude | The `statusLine` writes `%LOCALAPPDATA%\AIStatusDeck\claude-usage.json`. When a Claude key first appears, the plugin creates only the `AIStatusDeck` folder if needed. |
+| ChatGPT | Codex CLI session logs under `%USERPROFILE%\.codex`. |
+| Gemini | The `local.agy-usage` mirror under `%USERPROFILE%\.gemini\antigravity-cli\quota-mirror`. |
 
-키를 누르면 그 구독의 로컬 파일을 즉시 다시 읽습니다. 색 구간(잔여 51/20, 사용 49/80)과 깜빡임 기준, 배경 스타일(E1 어두운 브랜드·E2 선명한 브랜드·E3 신호등 배경)은 속성 창에서 바꿉니다.
+Zero-config mode trusts the default Windows ACL for the user's `%LOCALAPPDATA%` folder. The installation guide's advanced options cover changing source locations and hardening folder permissions with `tools\init-deck-dir.ps1`, `tools\deck-env.ps1`, and `AI_STATUS_DECK_LOCAL_ROOTS`.
+
+## Key behavior and options
+
+Press a key to reread the local usage file for that subscription immediately. The Property Inspector lets you change the ring color and blink thresholds, as well as the background style.
+
+- **Ring colors.** In remaining mode, green starts at 51% and red applies below 20%. In used mode, green extends through 49% and red applies above 80%. Values between those bands are yellow.
+- **Blink thresholds.** The defaults are 20% or less remaining and 80% or more used.
+- **Background styles.** E1 uses a dark brand color, E2 uses a vivid brand color, and E3 colors the background by usage band.
 
 ## Layout
 
-| Path | What it is |
+| Path | Contents |
 |---|---|
-| `core/` | Shared modules (Node built-ins only): trusted-root file boundary, deck folder guard, usage normalization/cache/sources and the click refresher, Codex/Gemini/Claude readers, colour bands, blink state machine and scheduler, SVG ring rendering, key painter |
-| `integrations/claude-statusline/` | Bundled Claude statusLine (`ai-status-deck-statusline.mjs`, built into the plugin as `bin/claude-statusline.mjs`), the fail-open usage mirror, and the reviewed patch for an existing `statusline-command.js` |
-| `streamdeck/` | Stream Deck plugin `local.ai-status-deck` (SDK 3.x, SDKVersion 2, Node 24): one usage action, Property Inspector (`ui/usage.html` + `ui/usage.js`, pinned `sdpi-components.js`), reference SVG/PNG samples (`samples/`, not shipped) |
-| `test/` | `node:test` suites |
-| `tools/` | Deck folder init (`init-deck-dir.ps1`), user environment registration (`deck-env.ps1`), statusLine patch apply/rollback (`partb/`), sdpi-components pin check (`vendor-sdpi.mjs`), package inspection (`inspect-pack.mjs`), sample/icon generators |
+| `core/` | Shared modules using Node.js built-ins for trusted path checks, deck folder setup, usage normalization and caching, provider reads, key-press refresh, color bands, blink scheduling, and SVG key rendering. |
+| `integrations/claude-statusline/` | The Claude `ai-status-deck-statusline.mjs` script, bundled as `bin/claude-statusline.mjs`, the usage mirror that preserves statusLine output on failure, and the patch for an existing `statusline-command.js`. |
+| `streamdeck/` | The `local.ai-status-deck` plugin (SDK 3.x, SDKVersion 2, Node 24), its usage action and Property Inspector (`ui/usage.html`, `ui/usage.js`, and pinned `sdpi-components.js`), and reference SVG/PNG files under `samples/`. Samples stay in the source tree. |
+| `test/` | Automated tests using `node:test`. |
+| `tools/` | Deck folder setup (`init-deck-dir.ps1`), user environment setup (`deck-env.ps1`), statusLine patch and rollback (`partb/`), vendor verification (`vendor-sdpi.mjs`), package inspection (`inspect-pack.mjs`), and sample and icon generators. |
 
 ## Commands
 
+Run tests, verify the pinned library, and regenerate the reference images from the repository root.
+
 ```powershell
-node --test --test-reporter=spec test/                         # all suites
-node tools/vendor-sdpi.mjs --check                             # pinned PI library
-node tools/gen-samples.mjs                                     # SVG samples
-powershell -NoProfile -ExecutionPolicy Bypass -File tools/gen-png-samples.ps1   # PNG samples + icons
-# in streamdeck/: npm run typecheck; npm run build; streamdeck validate local.ai-status-deck.sdPlugin
-# streamdeck pack local.ai-status-deck.sdPlugin -o <out>; node ../tools/inspect-pack.mjs <out>/local.ai-status-deck.streamDeckPlugin
+node --test --test-reporter=spec test/
+node tools/vendor-sdpi.mjs --check
+node tools/gen-samples.mjs
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/gen-png-samples.ps1
+```
+
+Run the following from `streamdeck/` after installing dependencies. The package is written to `.tmp/`.
+
+```powershell
+npm run typecheck
+npm run build
+streamdeck validate local.ai-status-deck.sdPlugin
+streamdeck pack local.ai-status-deck.sdPlugin -o .tmp
+node ../tools/inspect-pack.mjs .tmp/local.ai-status-deck.streamDeckPlugin
 ```
 
 ## License
 
-Project code is available under the [MIT License](LICENSE). The bundled `sdpi-components` library and its Lit dependencies carry the licenses in [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt), which is also included in the plugin package.
+The project code is available under the [MIT License](LICENSE). The bundled `sdpi-components` library and its Lit dependencies carry the licenses in [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt). The plugin package includes a copy of that notice.

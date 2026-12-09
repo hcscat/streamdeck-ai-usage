@@ -396,9 +396,11 @@ test('TC-X15 PHASE1_SETUP.md is zero-config first: two steps, no script/env/rebo
     assert.ok(md.slice(md.indexOf('## 고급')).includes(s), `advanced options mention ${s}`)
   }
   assert.match(md.slice(md.indexOf('## 고급')), /fail-closed|기본 경로로 (돌아가지|폴백하지) 않/)
-  const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8')
-  assert.match(readme, /무설정/)
-  assert.match(readme, /PHASE1_SETUP\.md/)
+  for (const [name, heading] of [['README.md', /Zero-config installation/], ['README.KO.md', /무설정 설치/]]) {
+    const readme = fs.readFileSync(path.join(ROOT, name), 'utf8')
+    assert.match(readme, heading)
+    assert.match(readme, /PHASE1_SETUP\.md/)
+  }
 })
 
 // ---------- ZR: review fixes (fixed drive, single deck location, zero-config Claude mirror) ----------
@@ -722,10 +724,14 @@ test('TC-X16 the security boundary is stated: no child process, no network, defa
 })
 
 test('TC-X17 the Claude mirror scope: a statusLine line in Claude Code settings plus the mirror install, written to the default deck path without advanced A', () => {
-  for (const f of [['docs', 'PHASE1_SETUP.md'], ['README.md']]) {
+  for (const [f, oneLine] of [
+    [['docs', 'PHASE1_SETUP.md'], /1줄/],
+    [['README.md'], /one `statusLine` entry/],
+    [['README.KO.md'], /1줄/]
+  ]) {
     const t = doc(...f)
     assert.match(t, /statusLine/, `${f.at(-1)} mentions statusLine`)
-    assert.match(t, /1줄/, `${f.at(-1)}: one settings line`)
+    assert.match(t, oneLine, `${f.at(-1)}: one settings line`)
     assert.match(t, /settings\.json/, `${f.at(-1)}: Claude Code settings`)
   }
   const setup = doc('docs', 'PHASE1_SETUP.md')
